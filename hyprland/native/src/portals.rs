@@ -22,31 +22,17 @@ pub(crate) const PATH: &str = "/org/freedesktop/portal/desktop";
 const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.AppChooser"><property name="version" type="u" access="read"/><method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method><method name="UpdateChoices"><arg type="o" direction="in"/><arg type="as" direction="in"/></method></interface><interface name="org.freedesktop.impl.portal.Access"><property name="version" type="u" access="read"/><method name="AccessDialog"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method></interface></node>"#;
 pub(crate) const REQUEST: &str = r#"<node><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>"#;
 pub fn app_metadata(id: &str) -> Value {
+    let icons = crate::icons::IconResolver::from_environment();
+    app_metadata_with(&icons, id)
+}
+fn app_metadata_with(icons: &crate::icons::IconResolver, id: &str) -> Value {
     let desktop = if id.ends_with(".desktop") {
         id.to_string()
     } else {
         format!("{id}.desktop")
     };
     if let Some(app) = gio_unix::DesktopAppInfo::new(&desktop) {
-        let icon = app
-            .icon()
-            .map(|i| {
-                if let Some(themed) = i.downcast_ref::<gio::ThemedIcon>() {
-                    themed
-                        .names()
-                        .first()
-                        .map(ToString::to_string)
-                        .unwrap_or_default()
-                } else if let Some(file) = i.downcast_ref::<gio::FileIcon>() {
-                    file.file()
-                        .path()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            })
-            .unwrap_or_default();
+        let icon = icons.resolve_gio_icon(app.icon().as_ref());
         json!({"id":desktop.strip_suffix(".desktop").unwrap_or(&desktop),"name":app.display_name().as_str(),"icon":icon,"description":app.description().unwrap_or_default().as_str()})
     } else {
         json!({"id":id,"name":if id.is_empty(){"Application"}else{id},"icon":"","description":""})
@@ -61,11 +47,12 @@ fn app_choices(mut ids: Vec<String>) -> Vec<Value> {
             .collect();
         ids.sort();
     }
+    let icons = crate::icons::IconResolver::from_environment();
     let mut seen = std::collections::HashSet::new();
     ids.into_iter()
         .filter(|s| seen.insert(s.clone()))
         .map(|id| {
-            let mut app = app_metadata(&id);
+            let mut app = app_metadata_with(&icons, &id);
             app["id"] = json!(id);
             app
         })

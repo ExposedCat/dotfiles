@@ -7,6 +7,7 @@ mod caret;
 mod clipboard;
 mod dates;
 mod desktop;
+mod icons;
 mod launcher;
 mod maintenance;
 mod portals;

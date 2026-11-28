@@ -13,7 +13,7 @@ Scope {
     property bool ready: false
     readonly property bool loading: reader.running
     function refresh() {
-        if (!shell.fixture && !reader.running && (!updatedAt || Date.now() - updatedAt > 60000)) reader.running = true;
+        if (!shell.fixture && !reader.running && (!updatedAt || Date.now() - updatedAt > 2000)) reader.running = true;
     }
     function record(id) {
         const next = Object.assign({}, usage);

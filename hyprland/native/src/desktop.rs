@@ -176,7 +176,22 @@ fn wait_shell(path: &str, target: &str, field: &str) -> Result<()> {
     bail!("Desktop {target} did not become ready; inspect its systemd journal")
 }
 pub fn apps() -> Vec<Value> {
-    let mut apps:Vec<_>=gio::AppInfo::all().into_iter().filter(|a|a.should_show()).filter_map(|app|{let desktop=app.downcast_ref::<gio_unix::DesktopAppInfo>()?;Some(json!({"id":app.id().map(|s|s.to_string()),"name":app.display_name().as_str(),"description":app.description().unwrap_or_default().as_str(),"keywords":desktop.keywords().iter().map(|s|s.to_string()).collect::<Vec<_>>(),"icon":app.icon().and_then(|i|i.to_string()).unwrap_or_default().as_str()}))}).collect();
+    let icons = crate::icons::IconResolver::from_environment();
+    let mut apps: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|a| a.should_show())
+        .filter_map(|app| {
+            let desktop = app.downcast_ref::<gio_unix::DesktopAppInfo>()?;
+            let icon = icons.resolve_gio_icon(app.icon().as_ref());
+            Some(json!({
+                "id": app.id().map(|s| s.to_string()),
+                "name": app.display_name().as_str(),
+                "description": app.description().unwrap_or_default().as_str(),
+                "keywords": desktop.keywords().iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "icon": icon,
+            }))
+        })
+        .collect();
     apps.sort_by_key(|a| s(a, "name").to_lowercase());
     apps
 }
