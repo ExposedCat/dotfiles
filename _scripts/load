@@ -281,10 +281,11 @@ fi
 ./xdg-desktop-portal/manage install
 
 # Audio: install profiles before enabling the WirePlumber rules.
-install -d -- "$config/alsa-card-profile/mixer/profile-sets" "$config/wireplumber/wireplumber.conf.d"
+install -d -- "$config/alsa-card-profile/mixer/profile-sets" "$config/wireplumber/wireplumber.conf.d" "$config/pipewire/pipewire.conf.d"
+install -m 0644 ./pipewire/pipewire.conf.d/10-min-quantum.conf "$config/pipewire/pipewire.conf.d/"
 install -m 0644 ./alsa-card-profile/mixer/profile-sets/{omen-hdmi5-only,podmic-input-only}.conf "$config/alsa-card-profile/mixer/profile-sets/"
 install -m 0644 ./wireplumber/wireplumber.conf.d/{51-audio-output-cleanup,52-bluetooth-headphones-only}.conf "$config/wireplumber/wireplumber.conf.d/"
-"${host[@]}" systemctl --user restart wireplumber
+"${host[@]}" systemctl --user restart pipewire pipewire-pulse wireplumber
 
 # Change the next boot's login manager only after the desktop is installed.
 if "$auto_login"; then

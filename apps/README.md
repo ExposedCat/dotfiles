@@ -34,6 +34,23 @@ This removes the time gate and sets both initial travel and subsequent repeat
 spacing to 20 raw units. Setup preserves existing device settings on subsequent
 runs. Capture logs include `gesture_repeat_distance` to verify the runtime value.
 
+Route media and brightness gestures through the desktop helper rather than
+OpenLogi's built-in actions. Its `PlayPause` action picks an MPRIS player on its
+own, while the helper controls the player the shell shows:
+
+```toml
+["devices"."...".bindings."GestureButton"."Click"]
+"RunShellCommand" = "/var/home/kitkat/.config/hypr/bin/dotfiles-desktop desktop media PlayPause"
+
+["devices"."...".bindings."GestureButton"."Left"]
+"RunShellCommand" = "/var/home/kitkat/.config/hypr/bin/dotfiles-desktop desktop brightness down"
+
+["devices"."...".bindings."GestureButton"."Right"]
+"RunShellCommand" = "/var/home/kitkat/.config/hypr/bin/dotfiles-desktop desktop brightness up"
+```
+
+Restart `openlogi-agent.service` after editing the file by hand.
+
 ## Bazecor Flatpak
 
 The installer caches the bundle by source commit under
