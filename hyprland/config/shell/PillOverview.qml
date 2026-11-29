@@ -34,6 +34,10 @@ Item {
     implicitWidth: Math.max(444, workspaceWidget.x + workspaceWidget.implicitWidth + gap + controlsSurface.width)
     readonly property real footerTop: actionsHeight + (mediaStrip.player ? gap + mediaStrip.height : 0) + footerSpacing
     implicitHeight: footerTop + footerHeight
+    // Free footer space between the workspace dots and the tray, where value
+    // feedback appears while the overview is open.
+    readonly property real footerGapLeft: workspaceWidget.x + workspaceWidget.width + gap
+    readonly property real footerGapRight: trayStrip.x - gap
 
     ShellButton {
         id: weatherTile
@@ -213,6 +217,7 @@ Item {
     }
 
     Flickable {
+        id: trayStrip
         anchors { right: parent.right; rightMargin: 4 }
         y: root.footerTop
         width: Math.min(trayIcons.implicitWidth, controlsSurface.width - anchors.rightMargin)

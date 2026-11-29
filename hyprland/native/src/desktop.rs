@@ -218,6 +218,9 @@ pub fn launch(identity: &str) -> Result<()> {
     Ok(())
 }
 fn ipc(args: &[&str]) -> Result<()> {
+    ipc_output(args).map(drop)
+}
+fn ipc_output(args: &[&str]) -> Result<String> {
     let mut cmd = command(&[
         "quickshell",
         "ipc",
@@ -227,12 +230,22 @@ fn ipc(args: &[&str]) -> Result<()> {
         "shell",
     ]);
     cmd.args(args);
-    output(cmd, None, Duration::from_secs(3))?;
-    Ok(())
+    output(cmd, None, Duration::from_secs(3))
 }
 fn media(method: &str) -> Result<()> {
-    if !["PlayPause", "Next", "Previous"].contains(&method) {
-        bail!("Unknown media action");
+    let action = match method {
+        "PlayPause" => "toggle",
+        "Next" => "next",
+        "Previous" => "previous",
+        _ => bail!("Unknown media action"),
+    };
+    // The shell tracks which player is current, so the keys follow the pill.
+    // Guess from the bus only when the shell cannot answer. `quickshell ipc`
+    // exits successfully even when the function is missing, so check the reply.
+    if let Ok(reply) = ipc_output(&["media", action])
+        && matches!(reply.trim(), "handled" | "none")
+    {
+        return Ok(());
     }
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
     let names = bus

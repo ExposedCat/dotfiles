@@ -227,6 +227,14 @@ ShellRoot {
             return JSON.stringify({applications: appIndex.apps.length, players: players.players.length, outputs: sound.outputs.length, inputs: sound.inputs.length, retained: Object.keys(bar.retained), statistics: systemStats.sample, brightness: monitorBrightness.devices});
         }
         function brightness(output: string, current: int, maximum: int): void { osd.showBrightness(output, current, maximum); }
+        // Media keys act on the player the shell shows: the one that started
+        // playing last, or the one paused last while nothing plays.
+        function media(action: string): string {
+            if (!["toggle", "next", "previous"].includes(action)) return "invalid";
+            if (!players.player) return "none";
+            players.action(players.player, action);
+            return "handled";
+        }
         function status(): string { return JSON.stringify({pill: bar.pillState, lastGesture: root.lastGesture, pillHidden: root.pillHidden, panel: root.panel, unread: notifications.unread, dnd: notifications.dnd, popups: notifications.popups.length, notifications: notifications.entries.length, volume: sound.volume, muted: sound.muted, osd: osd.visible, osdKind: osd.kind, osdLevel: osd.level, osdOutput: osd.output, layout: root.layout, screenSharing: root.screenSharing, fixture: root.fixture, polkit: !!(authenticationController.agent && authenticationController.agent.isRegistered)}); }
     }
     FileView { id: fixtureFile; path: Quickshell.env("DOTFILES_SHELL_FIXTURE") || ""; blockLoading: true; watchChanges: root.fixture; printErrors: false; onFileChanged: reload(); onLoaded: root.loadFixture() }

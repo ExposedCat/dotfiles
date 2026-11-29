@@ -449,14 +449,13 @@ PanelWindow {
                 Text {
                     id: layoutLabel
                     readonly property real compactX: bar.layoutLeft - pill.x
-                    readonly property real feedbackProgress: bar.valueFeedbackVisible ? bar.detailsOpacity : 0
                     width: Math.ceil(implicitWidth)
-                    x: Math.round(compactX + (bar.overviewControlLeft - compactX) * feedbackProgress)
-                    y: Math.round((bar.headerHeight - height) / 2 + 24 * feedbackProgress)
+                    x: Math.round(compactX)
+                    y: Math.round((bar.headerHeight - height) / 2)
                     text: bar.shell.layoutLabel
                     font: colors.textFont
                     color: colors.secondary
-                    opacity: bar.valueFeedbackVisible ? 1 : 1 - bar.detailsOpacity
+                    opacity: 1 - bar.detailsOpacity
                     visible: !bar.feedbackReveal && opacity > 0
                 }
                 ShellButton {
@@ -623,12 +622,19 @@ PanelWindow {
         id: valueWing; objectName: "valueWing"
         readonly property real compactX: bar.feedbackReveal ? bar.sideInset + bar.notificationSpace
             : layoutLabel.compactX + layoutLabel.width + bar.compactRightSpace + bar.valueFeedbackGap
+        // In the open overview the bar sits in the footer between the
+        // workspace dots and the tray.
+        readonly property real footerSpace: Math.max(0, overview.footerGapRight - overview.footerGapLeft)
+        readonly property real expandedWidth: Math.min(180, footerSpace)
+        readonly property real expandedX: overview.x + overview.footerGapLeft + (footerSpace - expandedWidth) / 2
+        readonly property real expandedY: overview.y + overview.footerTop + (overview.footerHeight - height) / 2
         parent: header
         shell: bar.shell; theme: colors; spaces: bar.spaces
         showing: bar.valueFeedbackVisible
         visible: showing && reveal > 0
-        x: Math.round(compactX + (bar.overviewControlLeft - compactX) * bar.detailsOpacity)
-        y: Math.round(48 * bar.detailsOpacity)
+        width: Math.round(naturalWidth + (expandedWidth - naturalWidth) * bar.detailsOpacity)
+        x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
+        y: Math.round(expandedY * bar.detailsOpacity)
     }
     Component {
         id: launcherComponent

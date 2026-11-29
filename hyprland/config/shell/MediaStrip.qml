@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell.Widgets
 
 Rectangle {
     id: root
@@ -12,18 +13,22 @@ Rectangle {
     readonly property bool playing: shell.media.isPlaying(player)
     readonly property real duration: Math.max(0, player?.length || 0)
     readonly property int coverSize: width < 372 ? 50 : 68
+    // The cover sits the same distance from the strip's left, top and bottom
+    // edges, so its corners stay concentric with the strip's.
+    readonly property int padding: 9
     Accessible.name: player?.identity || "Media player"
-    implicitHeight: Math.max(coverSize, body.implicitHeight) + 18
-    radius: 18
+    implicitHeight: Math.max(coverSize, body.implicitHeight) + 2 * padding
+    radius: theme.overviewTileRadius
     color: theme.overviewControls
 
     RowLayout {
-        anchors { fill: parent; leftMargin: 11; rightMargin: 11; topMargin: 9; bottomMargin: 9 }
+        anchors { fill: parent; margins: root.padding; rightMargin: 11 }
         spacing: root.coverSize === 68 ? 18 : 10
-        Rectangle {
+        ClippingRectangle {
             Layout.preferredWidth: root.coverSize; Layout.preferredHeight: root.coverSize
             Layout.alignment: Qt.AlignVCenter
-            radius: 13; color: root.theme.overviewButton; clip: true
+            radius: root.radius - root.padding
+            color: root.theme.overviewButton
             Image {
                 id: art
                 anchors.fill: parent
