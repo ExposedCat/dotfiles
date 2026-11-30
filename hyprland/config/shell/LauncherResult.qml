@@ -51,7 +51,7 @@ Rectangle {
         Text { Layout.fillWidth: true; text: root.modelData.name; textFormat: Text.PlainText; font: root.theme.textFont; color: root.theme.text; elide: Text.ElideRight }
         Text {
             Layout.preferredWidth: Math.min(implicitWidth, root.width * 0.44)
-            text: root.modelData.kind === "currency" ? (root.modelData.rateDate || "") : root.modelData.description || ""
+            text: root.modelData.description || (root.modelData.kind === "currency" ? root.modelData.rateDate || "" : "")
             textFormat: Text.PlainText; horizontalAlignment: Text.AlignRight
             font: root.theme.textFont
             color: root.theme.secondary; elide: Text.ElideRight

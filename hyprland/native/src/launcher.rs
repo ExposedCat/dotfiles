@@ -20,15 +20,18 @@ struct History {
     entries: HashMap<String, Value>,
     path: PathBuf,
 }
+/// Copied results such as calculations are one-offs, so they only persist when pinned.
+const ONE_OFF: [&str; 4] = ["date", "currency", "calculation", "arithmetic"];
 impl History {
     fn load() -> Self {
         let path = xdg("XDG_STATE_HOME", ".local/state").join("dotfiles/hyprland/launcher.json");
         let data = read_json(&path).unwrap_or(Value::Null);
-        let entries = if data["version"] == 1 {
+        let mut entries: HashMap<String, Value> = if data["version"] == 1 {
             serde_json::from_value(data["entries"].clone()).unwrap_or_default()
         } else {
             HashMap::new()
         };
+        entries.retain(|_, e| e["favorite"] == true || !ONE_OFF.contains(&s(&e["item"], "kind")));
         Self { path, entries }
     }
     fn save(&self) -> Result<()> {
@@ -136,6 +139,8 @@ impl Quick {
                     if let Some(current) = refreshed[&text].iter().find(|r| r["id"] == row["id"]) {
                         row = current.clone();
                         row["query"] = json!(text);
+                        // Without a typed query, the expression is the only context.
+                        row["description"] = json!(text);
                     } else {
                         continue;
                     }
@@ -269,9 +274,8 @@ fn activate(row: &Value, action: &str, history: &mut History) -> Result<String> 
         bail!("Unknown launcher action");
     }
     let kind = s(row, "kind");
-    let copied = action == "copy"
-        || action == "copy-code"
-        || ["character", "currency", "calculation", "arithmetic", "date"].contains(&kind);
+    let copied =
+        action == "copy" || action == "copy-code" || kind == "character" || ONE_OFF.contains(&kind);
     if copied {
         let mut value = row["value"]
             .as_str()
@@ -324,7 +328,9 @@ fn activate(row: &Value, action: &str, history: &mut History) -> Result<String> 
     } else {
         bail!("Unknown launcher result");
     }
-    history.record(row, false)?;
+    if !ONE_OFF.contains(&kind) {
+        history.record(row, false)?;
+    }
     Ok(if copied { "Copied" } else { "Opened" }.into())
 }
 #[derive(Default)]

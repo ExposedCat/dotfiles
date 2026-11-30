@@ -369,6 +369,45 @@ impl Calculator {
             walk(&body, 0, body.len(), &pairs, &currencies, &numbers)
         )
     }
+    /// qalc misparses conversions nested inside parentheses, e.g. `(4600 UAH to CZK) - 459`.
+    /// Evaluate each `(… to CUR)` group on its own and splice the amount back in, then
+    /// express the whole result in the last nested target unless a trailing one exists.
+    fn resolve_conversions(&self, expression: &str) -> Result<Option<String>> {
+        let group = Regex::new(r"(?i)\(([^()]+?)\s*(?:\s(?:to|in)\s|->|→)\s*([a-z]{3})\s*\)")?;
+        let mut expression = expression.to_string();
+        let mut target = None;
+        while let Some(c) = group
+            .captures_iter(&expression)
+            .find(|c| self.currencies.contains(&c[2].to_uppercase()))
+        {
+            let code = c[2].to_uppercase();
+            let inner = format!("{} to {code}", c[1].trim());
+            let inner = self.infer(&inner, &self.evaluate(&inner)?);
+            let value = self.evaluate(&inner)?;
+            let Some(currency) = self
+                .money
+                .captures(&value)
+                .and_then(|m| m.name("prefix").or_else(|| m.name("suffix")))
+            else {
+                return Ok(None);
+            };
+            let amount: String = value
+                .replacen(currency.as_str(), "", 1)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| if c == '−' { '-' } else { c })
+                .collect();
+            let range = c.get(0).unwrap().range();
+            expression.replace_range(range, &format!("({amount} {code})"));
+            target = Some(code);
+        }
+        if let Some(code) = target
+            && !Regex::new(r"(?i)\s+(?:to|in)\s+|->|→")?.is_match(&expression)
+        {
+            expression = format!("{expression} to {code}");
+        }
+        Ok(Some(expression))
+    }
     pub fn search(&mut self, query: &str) -> Result<Vec<Value>> {
         if let Some(c) = Regex::new(
             r"(?i)^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([a-z]{3})(?:\s+(?:to\s+)?([a-z]{3}))?$",
@@ -401,12 +440,7 @@ impl Calculator {
                         .any(|s| value.contains(s))
                 {
                     let date = self.rate_date();
-                    let mut r = item(
-                        "currency",
-                        &expression,
-                        &value,
-                        &format!("{amount} {source} → {target} · Rates {date}"),
-                    );
+                    let mut r = item("currency", &expression, &value, "");
                     r["value"] = json!(value);
                     r["rateDate"] = json!(date);
                     result.push(r);
@@ -462,6 +496,10 @@ impl Calculator {
                 }
             })
             .into();
+        expression = match self.resolve_conversions(&expression)? {
+            Some(e) => e,
+            None => return Ok(vec![]),
+        };
         let mut value = self.evaluate(&expression)?;
         if value.is_empty() {
             return Ok(vec![]);
@@ -489,7 +527,7 @@ impl Calculator {
                 },
                 text,
                 value,
-                text,
+                "",
             );
             r["value"] = json!(value);
             if currency.is_some() {
