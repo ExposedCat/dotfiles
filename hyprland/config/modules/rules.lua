@@ -137,6 +137,40 @@ hl.window_rule({
     no_focus = true,
 })
 
+-- xembedsniproxy bridges legacy XEmbed tray icons (Wine/Proton apps such as
+-- Wargaming Game Center) to the SNI tray. Each icon keeps a mapped 32x32
+-- Xwayland container that KWin hides through _NET_WM_WINDOW_OPACITY, which
+-- Hyprland ignores, so it shows up as a black square in a monitor corner.
+-- Keep it mapped, since click forwarding needs it, but make it fully transparent.
+local xembedTag = "xembed-sni"
+
+local function isXembedContainer(window)
+    if not window.xwayland or window.class ~= "" or window.title ~= "" then return false end
+    local comm = io.open("/proc/" .. window.pid .. "/comm")
+    if not comm then return false end
+    local name = comm:read("l")
+    comm:close()
+    return name == "xembedsniproxy"
+end
+
+local function tagXembedContainer(window)
+    if window and isXembedContainer(window) then
+        hl.dispatch(hl.dsp.window.tag({ window = window, tag = "+" .. xembedTag }))
+    end
+end
+
+hl.window_rule({
+    name = "hide-xembed-sni-containers",
+    match = { tag = xembedTag },
+    opacity = "0 override 0 override 0 override",
+    no_blur = true,
+    no_shadow = true,
+    no_dim = true,
+    border_size = 0,
+})
+hl.on("window.open", tagXembedContainer)
+for _, window in ipairs(hl.get_windows()) do tagXembedContainer(window) end
+
 -- Layer rules also return a handle.
 -- local overlayLayerRule = hl.layer_rule({
 --     name  = "no-anim-overlay",

@@ -134,20 +134,15 @@ pub fn session_start(refresh: bool) -> Result<()> {
     }
     let xembed = std::path::Path::new("/usr/bin/xembedsniproxy");
     if xembed.is_file() {
-        if refresh && active("xembed-sni-proxy") {
-            run(&[
-                "systemctl",
-                "--user",
-                "restart",
-                &format!("{PREFIX}xembed-sni-proxy"),
-            ])?;
-        } else {
-            service(
-                "xembed-sni-proxy",
-                &strings(&["/usr/bin/xembedsniproxy"]),
-                true,
-            )?;
-        }
+        // Never restart a running proxy on refresh: it is a system binary with
+        // nothing to reload, and dropping the tray manager makes Wine move
+        // docked icons into its own fallback tray window, where they stay
+        // unmapped (and unclickable) after the new proxy embeds them.
+        service(
+            "xembed-sni-proxy",
+            &strings(&["/usr/bin/xembedsniproxy"]),
+            true,
+        )?;
     } else if active("xembed-sni-proxy") {
         run(&[
             "systemctl",

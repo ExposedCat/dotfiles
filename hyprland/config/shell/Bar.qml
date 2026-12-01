@@ -183,9 +183,10 @@ PanelWindow {
     readonly property real layoutLeft: clockCenter + compactClockWidth / 2 + clockGap
     readonly property int notificationGap: 12
     readonly property int notificationSlot: 30
+    readonly property bool hasNotifications: shell.notifications.entries.length > 0
     readonly property bool hasUnreadNotifications: shell.notifications.unread > 0
     readonly property bool notificationsMuted: shell.notifications.dnd
-    readonly property bool showNotificationIndicator: notificationsMuted || hasUnreadNotifications
+    readonly property bool showNotificationIndicator: notificationsMuted || hasNotifications
     readonly property int notificationSpace: showNotificationIndicator ? notificationSlot : 0
     readonly property int privacyGap: 8
     readonly property int privacyButtonWidth: 32
@@ -526,12 +527,15 @@ PanelWindow {
                         visible: opacity > 0
                     }
                     Rectangle {
+                        objectName: "pillNotificationDot"
                         width: Math.round(12 - 5 * bar.detailsOpacity); height: width; radius: width / 2
                         x: Math.round((parent.width - width) / 2 + 12 * bar.detailsOpacity)
                         y: Math.round((parent.height - height) / 2 - 10 * bar.detailsOpacity)
-                        color: Qt.tint(colors.focusColor, Qt.alpha(colors.overviewAccent, bar.detailsOpacity))
+                        color: bar.hasUnreadNotifications
+                            ? Qt.tint(colors.focusColor, Qt.alpha(colors.overviewAccent, bar.detailsOpacity))
+                            : Qt.tint(colors.text, Qt.alpha(colors.overviewInk, bar.detailsOpacity))
                         opacity: bar.notificationsMuted ? bar.detailsOpacity : 1
-                        visible: bar.hasUnreadNotifications && opacity > 0
+                        visible: bar.hasNotifications && opacity > 0
                     }
                 }
                 Row {
