@@ -24,7 +24,9 @@ if rpm -q ffmpeg-free >/dev/null; then
 fi
 
 packages=(
+    @standard @base-graphical @hardware-support @fonts @multimedia @networkmanager-submodules @printing
     avahi bluez curl dconf ddcutil desktop-file-utils distrobox fastfetch fish flatpak
+    flatpak-builder
     fontconfig git greetd greetd-selinux grim hicolor-icon-theme adwaita-icon-theme
     adwaita-sans-fonts adwaita-mono-fonts hyprland hyprland-guiutils hyprlock uwsm quickshell
     xorg-x11-server-Xwayland xembed-sni-proxy

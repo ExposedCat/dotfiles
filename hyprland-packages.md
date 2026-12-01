@@ -1,6 +1,9 @@
 # Hyprland desktop packages
 
 On Fedora 45 x86_64, run `./_scripts/bootstrap` to install host dependencies.
+Fedora's Custom Operating System install supplies `core`. The bootstrap
+installs `standard`, `base-graphical`, `hardware-support`, `fonts`,
+`multimedia`, `networkmanager-submodules`, and `printing`.
 It enables the `nett00n/hyprland` COPR for Hyprland 0.57 and Quickshell 0.3.2,
 the `alebastr/sway-extras` COPR for the legacy tray proxy, and RPM Fusion
 Free for FFmpeg and AMD VA-API encoding. It installs the GNOME settings schemas,

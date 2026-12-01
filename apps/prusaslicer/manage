@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bundled=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/presets
+profile=$HOME/.var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer
+
+case "$#:${1:-}" in
+    1:install) ;;
+    2:dump) ;;
+    *) echo "Usage: $0 install | dump DIRECTORY" >&2; exit 2 ;;
+esac
+
+for preset in "$bundled"/{filament,print,printer}/*.ini; do
+    relative=${preset#"$bundled/"}
+    target=$profile/$relative
+    if [[ $1 == dump ]]; then
+        # Capture only the managed presets. A missing preset keeps its saved copy.
+        if [[ -f $target && ! -L $target ]]; then
+            destination=$2/$relative
+            mkdir -p -- "${destination%/*}"
+            # Keep printer connection details out of the saved presets.
+            sed -E -e 's/^(print_host|printhost_apikey|printhost_cafile) = .*/\1 =/' \
+                -e 's/ = +$/ =/' \
+                "$target" > "$destination"
+        fi
+    else
+        mkdir -p -- "${target%/*}"
+        cp -T --update=none -- "$preset" "$target"
+    fi
+done

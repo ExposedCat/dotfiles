@@ -37,8 +37,8 @@ default Ptyxis window, the Bash profile opens a host shell.
 
 The desktop pass installs the portal, keyring service, audio profiles, and
 desktop preferences. Then run `./_scripts/load --skip-auto-login` to add the
-Flatpaks and locally built apps, including the screen recorder. The default
-`./_scripts/load` also configures greetd after the rest succeeds.
+Flatpaks, FLSUN presets, and locally built apps, including the screen recorder.
+The default `./_scripts/load` also configures greetd after the rest succeeds.
 
 `./_scripts/dump` captures selected installed settings back into the checkout.
 It stages all sources before updating files. Review `git diff` afterward.
@@ -51,6 +51,8 @@ Hyprland's source configuration is edited directly in `hyprland/config/`.
   and [PipeWire settings](pipewire/pipewire.conf.d). Monitor descriptions are matched
   at login. The audio rules match the HDMI card's PCI address and the PodMic's
   device ID, so check those identifiers if the hardware or slot changes.
+- The full loader restores the [FLSUN i3 C Plus presets](apps/README.md#prusaslicer-presets)
+  into the PrusaSlicer Flatpak profile. Existing presets take precedence.
 - Back up personal files, Flatpak app data under `~/.var/app`,
   `~/.config/openlogi/`, and any custom icon theme under `~/.local/share/icons`.
   Restore them to the new home directory. OpenLogi's
@@ -127,7 +129,7 @@ credential.
 
 | Path | Purpose |
 | --- | --- |
-| [Desktop apps](apps/README.md) | Pinned Bazecor, OpenLogi, and `wl-screenrec` builds. The loader also installs Dokument and Sele from FlatPark and sets Dokument as the PDF viewer. |
+| [Desktop apps](apps/README.md) | Desktop Flatpaks, FLSUN presets, and pinned Bazecor, Brevlada, OpenLogi, and `wl-screenrec` builds. |
 | [Ptyxis](ptyxis/manage) | Ptyxis preferences, Fish in the `dev` container, font fallback, and the default terminal for applications that use XDG terminal selection. |
 | [Sleep](services/sleep/manage) | Deep sleep, wake diagnostics, and Logi Bolt wake rules. |
 | [mDNS](services/mdns/manage) | Resolve `.local` hostnames. Use `check` to verify. |
