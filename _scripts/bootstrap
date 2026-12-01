@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -e /run/.containerenv || -e /.dockerenv || -e /run/ostree-booted ]]; then
+    echo 'Run this on the installed Fedora 45 host with DNF.' >&2
+    exit 1
+fi
+if [[ $(rpm --eval '%{fedora} %{_arch}') != '45 x86_64' ]]; then
+    echo 'This setup targets Fedora 45 x86_64.' >&2
+    exit 1
+fi
+
+sudo dnf5 install dnf5-plugins
+sudo dnf5 copr enable nett00n/hyprland
+sudo dnf5 copr enable alebastr/sway-extras
+if ! rpm -q rpmfusion-free-release >/dev/null; then
+    sudo dnf5 install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm
+fi
+
+# Fedora Workstation may ship ffmpeg-free already. Swap just that package
+# and its conflicting libraries for the build with the recording codecs.
+if rpm -q ffmpeg-free >/dev/null; then
+    sudo dnf5 swap ffmpeg-free ffmpeg --allowerasing
+fi
+
+packages=(
+    avahi bluez curl dconf ddcutil desktop-file-utils distrobox fastfetch fish flatpak
+    fontconfig git greetd greetd-selinux grim hicolor-icon-theme adwaita-icon-theme
+    adwaita-sans-fonts adwaita-mono-fonts hyprland hyprland-guiutils hyprlock uwsm quickshell
+    xorg-x11-server-Xwayland xembed-sni-proxy
+    ibus qalculate xdg-user-dirs xdg-utils libnotify
+    nautilus udisks2 gvfs gvfs-fuse gvfs-mtp gvfs-gphoto2 gvfs-afc
+    gnome-online-accounts gnome-online-accounts-gtk evolution-data-server libgweather4 gsettings-desktop-schemas
+    libsecret oo7-daemon oo7-portal pam_oo7
+    xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal-gnome
+    ffmpeg mesa-dri-drivers pipewire pipewire-alsa pipewire-utils pipewire-pulseaudio
+    pulseaudio-utils wireplumber NetworkManager NetworkManager-wifi
+    podman polkit ptyxis qt6-qtwayland qt6-qtsvg systemd-resolved tuned-ppd upower wl-clipboard
+)
+
+# Preserve H.264 and HEVC hardware recording on the AMD workstation.
+if grep -qsx 0x1002 /sys/class/drm/card[0-9]*/device/vendor; then
+    packages+=(amd-gpu-firmware)
+    if ! rpm -q mesa-va-drivers-freeworld >/dev/null; then
+        driver=mesa-va-drivers-freeworld
+        if mesa_version=$(rpm -q --queryformat '%{VERSION}' mesa-filesystem.x86_64); then
+            if dnf5 repoquery --available --queryformat '%{version}\n' "$driver.x86_64" | grep -Fx "$mesa_version" >/dev/null; then
+                driver="$driver-$mesa_version"
+            else
+                driver=mesa-va-drivers
+                echo "RPM Fusion has no VA-API driver for installed Mesa $mesa_version. Keeping Fedora's driver." >&2
+            fi
+        fi
+        if [[ $driver == mesa-va-drivers-freeworld* ]] && rpm -q mesa-va-drivers >/dev/null; then
+            sudo dnf5 swap mesa-va-drivers "$driver"
+        else
+            packages+=("$driver")
+        fi
+    fi
+fi
+
+sudo dnf5 install "${packages[@]}"
+echo 'Host packages installed. Run ./containers/dev/create next.'

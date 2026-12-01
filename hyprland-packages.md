@@ -1,9 +1,22 @@
 # Hyprland desktop packages
 
+On Fedora 45 x86_64, run `./_scripts/bootstrap` to install host dependencies.
+It enables the `nett00n/hyprland` COPR for Hyprland 0.57 and Quickshell 0.3.2,
+the `alebastr/sway-extras` COPR for the legacy tray proxy, and RPM Fusion
+Free for FFmpeg and AMD VA-API encoding. It installs the GNOME settings schemas,
+Nautilus, GNOME Online Accounts, and the GNOME portal as individual packages.
+Hyprland with UWSM provides the graphical session and Quickshell provides
+the Polkit agent.
+
+On AMD, the RPM Fusion VA-API driver supplies H.264 and HEVC encoding.
+If an existing Fedora install has a Mesa version that RPM Fusion does
+not yet match, the bootstrap keeps Fedora's driver. Rerun the bootstrap
+after the matching build is available to enable those codecs.
+
 - hyprland
 - hyprland-guiutils
 - uwsm
-- greetd and greetd-selinux (boot auto-login in place of GDM; `services/login/manage`)
+- greetd and greetd-selinux (optional boot auto-login via `services/login/manage`)
 - quickshell (0.3.2+; bar, notifications/history, Polkit, volume OSD, power menu)
 - hyprlock
 - polkit
@@ -18,7 +31,7 @@
 - ddcutil (external-monitor brightness)
 - qt6-qtwayland
 - qt6-qtsvg
-- MacTahoe-blue (reuse existing application icons)
+- MacTahoe-blue (optional theme restored from the home backup)
 - adwaita-icon-theme (folders, Places, and file types)
 - hicolor-icon-theme (fallback)
 - Lucide SVG assets (small shell controls and indicators)
@@ -41,11 +54,18 @@
 - ffmpeg (VA-API decode, scale/overlay and H.264/HEVC encode; libx264 for recording composition recovery)
 - wl-clipboard
 - gnome-online-accounts
+- gnome-online-accounts-gtk (standalone Online Accounts settings)
+- gsettings-desktop-schemas
 - evolution-data-server (selected GNOME calendars and today's events)
 - libgweather4 (saved GNOME Clocks locations)
 - libsecret
 - oo7-daemon
+- oo7-portal
 - pam_oo7
+
+The bootstrap also installs the tools used to build and restore the setup,
+including Git, Podman, Distrobox, Flatpak, and Avahi. The loader installs the
+locally built `wl-screenrec` RPM separately.
 
 Custom desktop and portal helpers are Rust executables built from `hyprland/native/`.
 Build dependencies live in the `dev` container: Rust 1.92+, a C compiler,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Boot straight into the Hyprland session with greetd auto-login, in place of
-# GDM. After a logout greetd shows its plain text login. The keyring unlocks
+# Boot straight into the Hyprland session with greetd auto-login.
+# After a logout greetd shows its plain text login. The keyring unlocks
 # itself through `services/secrets/manage seal`, so no password is needed.
 set -euo pipefail
 
@@ -35,7 +35,9 @@ command = \"agreety --cmd '$session'\"
 user = \"greetd\""
 
 display_manager() {
-    basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)"
+    local unit
+    unit=$(readlink -e /etc/systemd/system/display-manager.service) || unit=none
+    basename -- "$unit"
 }
 
 if [[ $1 == check ]]; then
@@ -43,6 +45,8 @@ if [[ $1 == check ]]; then
         || { echo "$config differs from the auto-login configuration." >&2; exit 1; }
     [[ $(display_manager) == greetd.service ]] \
         || { echo "The display manager is $(display_manager), not greetd." >&2; exit 1; }
+    [[ $(systemctl get-default) == graphical.target ]] \
+        || { echo "The default boot target is not graphical.target." >&2; exit 1; }
     echo "greetd auto-login for $user is configured."
     exit 0
 fi
@@ -53,15 +57,20 @@ fi
 
 if [[ $1 == revert ]]; then
     systemctl disable greetd.service
-    systemctl enable --force gdm.service
-    echo "GDM is the display manager again from the next boot."
+    if systemctl cat gdm.service >/dev/null 2>&1; then
+        systemctl enable --force gdm.service
+        systemctl set-default graphical.target
+        echo "GDM will be the display manager on the next boot."
+    else
+        systemctl set-default multi-user.target
+        echo "The system will boot to a text login next time."
+    fi
     exit 0
 fi
 
 for binary in greetd agreety uwsm; do
     command -v "$binary" >/dev/null || {
-        echo "Missing $binary. Layer greetd with rpm-ostree and reboot first:" >&2
-        echo "  rpm-ostree install greetd greetd-selinux" >&2
+        echo "Missing $binary. Run ./_scripts/bootstrap first." >&2
         exit 1
     }
 done
@@ -77,7 +86,10 @@ mv "$config.new" "$config"
 restorecon "$config" 2>/dev/null || true
 
 # Takes effect on the next boot; the running session is left alone.
-systemctl disable gdm.service
+if [[ $(display_manager) == gdm.service ]]; then
+    systemctl disable gdm.service
+fi
 systemctl enable --force greetd.service
+systemctl set-default graphical.target
 echo "Auto-login for $user is set up. It takes effect on the next boot."
-echo "To return to GDM: $script revert"
+echo "To return to GDM or a text login: $script revert"

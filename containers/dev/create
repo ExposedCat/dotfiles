@@ -5,8 +5,10 @@ NAME=dev
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
-podman build -t "$NAME" -f "$SCRIPT_DIR/Containerfile" "$REPO_ROOT"
-distrobox create --name $NAME --image $NAME --yes
+if ! podman container exists "$NAME"; then
+    podman build -t "localhost/$NAME" -f "$SCRIPT_DIR/Containerfile" "$REPO_ROOT"
+    distrobox create --name "$NAME" --image "localhost/$NAME" --yes
+fi
 
 distrobox enter "$NAME" -- bash "$SCRIPT_DIR/setup-host-commands"
 
