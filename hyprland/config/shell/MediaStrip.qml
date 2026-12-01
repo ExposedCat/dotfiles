@@ -73,8 +73,9 @@ Rectangle {
                         hint: (root.playing ? "Pause " : "Play ") + (root.player?.identity || "media")
                         selected: root.playing
                         enabled: !!root.player?.canTogglePlaying
-                        emberShell: root.shell
-                        emberSlot.shapeOpacity: 0
+                        // Rest invisibly here in the media panel; light up like
+                        // the other transport buttons once hovered or focused.
+                        emberSlot.shapeOpacity: emberSlot.pointerInside || emberSlot.keyboardFocused ? 0.42 : 0
                         onClicked: root.shell.media.action(root.player, "toggle")
                     }
                     Transport {

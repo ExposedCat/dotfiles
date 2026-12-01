@@ -379,13 +379,17 @@ PanelWindow {
             overviewBlend: bar.overviewOpacity
             resizing: pillResize.running
             targetArea: bar.targetWidth * bar.targetHeight
+            liquid: pillLiquid.covering
         }
         PillLiquid {
+            id: pillLiquid
             theme: colors
             levels: bar.shell.musicLevels
             pillWidth: pill.width
             pillHeight: pill.height
-            active: bar.musicEffect
+            headroom: pill.y
+            // Wait until a closing panel has shrunk back to the header.
+            active: bar.musicEffect && pill.height <= bar.headerHeight
         }
         ClippingRectangle {
             anchors.fill: parent
@@ -399,6 +403,7 @@ PanelWindow {
                 readonly property EmberHoverGroup emberHoverGroup: EmberHoverGroup {
                     parent: header
                     enabled: bar.popupOpen && !bar.hidden
+                    holdTop: overview.y
                     holdHeight: overview.y + overview.actionsHeight
                 }
                 width: parent.width; height: Math.min(pill.height, bar.popupHeight)

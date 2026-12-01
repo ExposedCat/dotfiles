@@ -59,6 +59,38 @@ hl.window_rule({
 })
 -- END dotfiles-steam-notifications
 
+-- Wargaming Game Center uses floating Xwayland Qt TrayBalloon popups for
+-- desktop toasts (e.g. install/update finished). Place them like Steam toasts.
+hl.window_rule({
+    name = "wgc-desktop-notifications",
+    match = {
+        initial_class = "^steam_app_3016445442$",
+        initial_title = "^(|wgc|Wargaming\\.net Game Center)$",
+        xwayland = true,
+        float = true,
+    },
+    float = true,
+    monitor = "desc:HP Inc. OMEN 27i IPS 6CM1290P75 silent",
+    move = { "monitor_w - window_w - 12", "monitor_h - window_h - 12" },
+    pin = true,
+    no_initial_focus = true,
+    focus_on_activate = false,
+    no_anim = true,
+})
+
+-- Start Viscera on an empty workspace before Proton settles its window size.
+hl.window_rule({
+    name = "viscera-cleanup-detail",
+    match = {
+        initial_class = "^steam_app_246900$",
+        initial_title = "^Viscera Cleanup Detail( \\(.*\\))?$",
+        xwayland = true,
+    },
+    workspace = "emptym",
+    tile = true,
+    fullscreen = true,
+})
+
 local telegramClass = "^(org\\.telegram\\.desktop|telegram-desktop|TelegramDesktop)$"
 local telegramViewer = "^(Media viewer|Просмотр медиа)$"
 

@@ -38,3 +38,6 @@ fi
 # Vite+ puts /usr/bin before /usr/local/bin.
 sudo ln -sf "$HOST_EXEC" /usr/bin/xdg-open
 sudo ln -sf "$HOST_EXEC" /usr/local/bin/xdg-open
+
+# Host apps (such as Flatpaks reaching out via flatpak-spawn) look for gh on the host.
+distrobox-export --bin /usr/bin/gh --export-path "$HOME/.local/bin"

@@ -86,7 +86,7 @@ service setup.
 | [Ptyxis](ptyxis/manage) | Ptyxis preferences, Fish in the `dev` container, font fallback, and the default terminal for applications that use XDG terminal selection. |
 | [Sleep](services/sleep/manage) | Deep sleep, wake diagnostics, and Logi Bolt wake rules. |
 | [mDNS](services/mdns/manage) | Resolve `.local` hostnames. Use `check` to verify. |
-| [Dev container](containers/dev/Containerfile) | Build dependencies and Fish. Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
+| [Dev container](containers/dev/Containerfile) | Build dependencies, Fish, and the GitHub CLI, exported to the host as `~/.local/bin/gh`. Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
 | [Agent skills setup](claude/install) | Install repo skills and share the same skill directory across Codex, Claude, and Antigravity. |
 
 Build output, local snapshots, and preview artifacts stay outside this checkout.

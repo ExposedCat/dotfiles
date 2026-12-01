@@ -5,7 +5,14 @@ use glib::variant::ToVariant;
 use serde_json::{Value, json};
 use std::{env, process::Command, time::Duration};
 const PREFIX: &str = "dotfiles-hyprland-";
-const BACKGROUND: &[&str] = &["agents", "automount", "clipboard", "shell", "capture"];
+const BACKGROUND: &[&str] = &[
+    "agents",
+    "automount",
+    "clipboard",
+    "shell",
+    "capture",
+    "xembed-sni-proxy",
+];
 fn active(name: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", &format!("{PREFIX}{name}")])
@@ -24,6 +31,7 @@ fn service(name: &str, args: &[String], restart: bool) -> Result<()> {
         "--property=UMask=0077",
     ]);
     for key in [
+        "DISPLAY",
         "WAYLAND_DISPLAY",
         "HYPRLAND_INSTANCE_SIGNATURE",
         "XDG_CURRENT_DESKTOP",
@@ -123,6 +131,30 @@ pub fn session_start(refresh: bool) -> Result<()> {
         } else if active(name) {
             run(&["systemctl", "--user", "stop", &format!("{PREFIX}{name}")])?;
         }
+    }
+    let xembed = std::path::Path::new("/usr/bin/xembedsniproxy");
+    if xembed.is_file() {
+        if refresh && active("xembed-sni-proxy") {
+            run(&[
+                "systemctl",
+                "--user",
+                "restart",
+                &format!("{PREFIX}xembed-sni-proxy"),
+            ])?;
+        } else {
+            service(
+                "xembed-sni-proxy",
+                &strings(&["/usr/bin/xembedsniproxy"]),
+                true,
+            )?;
+        }
+    } else if active("xembed-sni-proxy") {
+        run(&[
+            "systemctl",
+            "--user",
+            "stop",
+            &format!("{PREFIX}xembed-sni-proxy"),
+        ])?;
     }
     let agents_loaded = Command::new("systemctl")
         .args([

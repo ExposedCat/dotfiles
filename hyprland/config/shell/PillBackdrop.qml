@@ -11,6 +11,8 @@ Item {
     property real overviewBlend: 0
     property bool resizing: false
     property real targetArea: 0
+    // The music effect draws the compact pill itself while this is true.
+    property bool liquid: false
     // Feedback changes the width and content, but uses the same short surface.
     readonly property bool compact: !panelGradient && height <= compactHeight
     readonly property real expandedOpacity: panelGradient ? 1 : overviewBlend
@@ -49,7 +51,7 @@ Item {
         glassStops: root.compact ? root.theme.compactGlassStops : null
         panelGradient: root.panelGradient
         overviewBlend: root.overviewBlend
-        opacity: root.compact ? 1 : root.expandedOpacity
+        opacity: root.compact ? (root.liquid ? 0 : 1) : root.expandedOpacity
         visible: opacity > 0
     }
 }

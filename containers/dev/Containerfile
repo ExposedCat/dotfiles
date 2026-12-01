@@ -24,6 +24,7 @@ RUN dnf install -y \
     xdg-utils \
     fastfetch \
     jq \
+    gh \
     httpie \
     pm3 \
     python3 \
