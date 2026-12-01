@@ -97,7 +97,7 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             if (root.canActivate) root.store.invoke(root.entry.id, "default");
-            else if (!root.inCenter) root.store.dismissBanner(root.entry.id);
+            else if (!root.inCenter) root.store.dismissBanner(root.entry.id, true);
             root.clicked();
         }
     }

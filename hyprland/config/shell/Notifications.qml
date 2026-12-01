@@ -74,7 +74,7 @@ Scope {
     }
     function dismissPopupGroup(key) {
         for (const entry of popups)
-            if (popupKey(entry) === key) dismissBanner(entry.id);
+            if (popupKey(entry) === key) dismissBanner(entry.id, true);
     }
     readonly property var groups: {
         const grouped = new Map();
@@ -133,7 +133,8 @@ Scope {
         const n = live[id];
         if (n && n.transient) Qt.callLater(() => { if (root.live[id] === n) n.expire(); });
     }
-    function dismissBanner(id) {
+    function dismissBanner(id, markAsRead = false) {
+        if (markAsRead) markRead(id);
         const next = Object.assign({}, centerOnly); next[id] = true; centerOnly = next;
         if (replying[id] === "banner") {
             const replies = Object.assign({}, replying); replies[id] = "center"; replying = replies;
@@ -174,9 +175,9 @@ Scope {
         n.sendInlineReply(text);
         remove(id);
     }
-    function markRead() {
+    function markRead(id = null) {
         if (!unread) return;
-        entries = entries.map(e => e.read ? e : Object.assign({}, e, {read: true}));
+        entries = entries.map(e => e.read || (id !== null && e.id !== id) ? e : Object.assign({}, e, {read: true}));
     }
     function invoke(id, action) {
         const n = live[id];
