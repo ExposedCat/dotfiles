@@ -78,19 +78,6 @@ hl.window_rule({
     no_anim = true,
 })
 
--- Start Viscera on an empty workspace before Proton settles its window size.
-hl.window_rule({
-    name = "viscera-cleanup-detail",
-    match = {
-        initial_class = "^steam_app_246900$",
-        initial_title = "^Viscera Cleanup Detail( \\(.*\\))?$",
-        xwayland = true,
-    },
-    workspace = "emptym",
-    tile = true,
-    fullscreen = true,
-})
-
 local telegramClass = "^(org\\.telegram\\.desktop|telegram-desktop|TelegramDesktop)$"
 local telegramViewer = "^(Media viewer|Просмотр медиа)$"
 
