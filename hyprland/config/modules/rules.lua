@@ -128,8 +128,10 @@ hl.window_rule({
 -- Wargaming Game Center) to the SNI tray. Each icon keeps a mapped 32x32
 -- Xwayland container that KWin hides through _NET_WM_WINDOW_OPACITY, which
 -- Hyprland ignores, so it shows up as a black square in a monitor corner.
--- Keep it mapped, since click forwarding needs it, but make it fully transparent.
+-- Park it on a hidden special workspace so it stays mapped for click forwarding
+-- without pinning normal workspaces alive or getting reassigned across monitors.
 local xembedTag = "xembed-sni"
+local xembedWorkspace = "special:xembed-sni"
 
 local function isXembedContainer(window)
     if not window.xwayland or window.class ~= "" or window.title ~= "" then return false end
@@ -140,9 +142,11 @@ local function isXembedContainer(window)
     return name == "xembedsniproxy"
 end
 
-local function tagXembedContainer(window)
-    if window and isXembedContainer(window) then
-        hl.dispatch(hl.dsp.window.tag({ window = window, tag = "+" .. xembedTag }))
+local function parkXembedContainer(window)
+    if not window or not isXembedContainer(window) then return end
+    hl.dispatch(hl.dsp.window.tag({ window = window, tag = "+" .. xembedTag }))
+    if not window.workspace or window.workspace.addressable_name ~= xembedWorkspace then
+        hl.dispatch(hl.dsp.window.move({ window = window, workspace = xembedWorkspace, follow = false }))
     end
 end
 
@@ -153,10 +157,13 @@ hl.window_rule({
     no_blur = true,
     no_shadow = true,
     no_dim = true,
+    no_anim = true,
+    no_initial_focus = true,
     border_size = 0,
 })
-hl.on("window.open", tagXembedContainer)
-for _, window in ipairs(hl.get_windows()) do tagXembedContainer(window) end
+hl.on("window.open", parkXembedContainer)
+hl.on("window.move_to_workspace", parkXembedContainer)
+for _, window in ipairs(hl.get_windows()) do parkXembedContainer(window) end
 
 -- Layer rules also return a handle.
 -- local overlayLayerRule = hl.layer_rule({

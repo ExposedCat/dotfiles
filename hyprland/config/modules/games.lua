@@ -1,8 +1,62 @@
 -- Games open fullscreen on a workspace of their own, next to the current one.
 -- Rules tag game windows while they map, so placement happens before the
--- first frame and before Proton settles its window size. Later windows of a
+-- first frame and before Proton/SDL settles its window size. Later windows of a
 -- running game (launcher -> game, splash -> main window) join its workspace.
 local tag = "game"
+
+local function pattern(class)
+    return "^" .. class:gsub("[%^%$%(%)%.%[%]%*%+%-%?{}|\\]", "\\%0") .. "$"
+end
+
+local function nativeStatePath()
+    local state = os.getenv("XDG_STATE_HOME")
+    if not state or state == "" then
+        local home = os.getenv("HOME")
+        if not home or home == "" then return nil end
+        state = home .. "/.local/state"
+    end
+    return state .. "/hypr-native-games.txt"
+end
+
+-- Tag native Linux Steam game classes before mapping so they never tile onto
+-- the current workspace first (which can make SDL/Unity drop fullscreen).
+local nativeRules = {}
+
+local function saveNativeClasses()
+    if not os.getenv("WAYLAND_DISPLAY") then return end
+    local path = nativeStatePath()
+    if not path then return end
+    local classes = {}
+    for class in pairs(nativeRules) do table.insert(classes, class) end
+    table.sort(classes)
+    local tmp = path .. ".tmp"
+    local file = io.open(tmp, "w")
+    if not file then return end
+    for _, class in ipairs(classes) do file:write(class, "\n") end
+    file:close()
+    os.rename(tmp, path)
+end
+
+local function tagClass(class, persist)
+    if not class or class == "" or nativeRules[class] then return end
+    nativeRules[class] = hl.window_rule({
+        match = { class = pattern(class), modal = false },
+        tag = "+" .. tag,
+    })
+    if persist then saveNativeClasses() end
+end
+
+do
+    local path = nativeStatePath()
+    local file = path and io.open(path, "r")
+    if file then
+        for line in file:lines() do
+            local class = line:match("^%s*(.-)%s*$")
+            if class ~= "" then tagClass(class, false) end
+        end
+        file:close()
+    end
+end
 
 -- Proton names each game's windows steam_app_<id>. Untitled windows are
 -- tooltips and tray popups; launcher windows sharing a game's app ID stay put.
@@ -39,10 +93,6 @@ local function isGame(window)
     return false
 end
 
-local function pattern(class)
-    return "^" .. class:gsub("[%^%$%(%)%.%[%]%*%+%-%?{}|\\]", "\\%0") .. "$"
-end
-
 -- Native Linux games have no common class. Steam exports SteamGameId to the
 -- processes it launches; Proton windows are covered by the rules above.
 local function steamGame(window)
@@ -56,16 +106,6 @@ local function steamGame(window)
     file:close()
     local id = environ:match("\0SteamGameId=([^\0]*)")
     return id ~= nil and id ~= "" and id ~= "0"
-end
-
--- Tag future windows of a native game's class while they map.
-local nativeRules = {}
-local function tagClass(class)
-    if nativeRules[class] then return end
-    nativeRules[class] = hl.window_rule({
-        match = { class = pattern(class), modal = false },
-        tag = "+" .. tag,
-    })
 end
 
 -- One rule per running game sends its new windows to the game's workspace.
@@ -101,9 +141,32 @@ local function refresh(closing)
     end
 end
 
+-- On a native game's very first launch (before its class is persisted), it maps
+-- tiled on the current workspace before window.open moves and fullscreens it.
+-- SDL/Unity can react to that initial configure by dropping fullscreen right
+-- after. Re-assert fullscreen once during startup unless Super is held.
+local startupGuards = {}
+
+local function clearGuard(address)
+    local timer = address and startupGuards[address]
+    if timer then
+        startupGuards[address] = nil
+        timer:set_enabled(false)
+    end
+end
+
+local function guardColdFullscreen(window)
+    if not os.getenv("WAYLAND_DISPLAY") or not window or not window.address then return end
+    local address = window.address
+    clearGuard(address)
+    startupGuards[address] = hl.timer(function()
+        startupGuards[address] = nil
+    end, { timeout = 2500, type = "oneshot" })
+end
+
 hl.on("window.open", function(window)
     if window and not isGame(window) and steamGame(window) then
-        tagClass(window.class)
+        tagClass(window.class, true)
         hl.dispatch(hl.dsp.window.tag({ window = window, tag = "+" .. tag }))
         if window.floating then
             hl.dispatch(hl.dsp.window.float({ window = window, action = "unset" }))
@@ -114,22 +177,42 @@ hl.on("window.open", function(window)
             hl.dispatch(hl.dsp.window.move({ window = window, workspace = id }))
         end
         hl.dispatch(hl.dsp.window.fullscreen({ window = window, mode = "fullscreen", action = "set" }))
+        guardColdFullscreen(window)
     end
     refresh()
 end)
-hl.on("window.close", refresh)
+hl.on("window.fullscreen", function(window)
+    if window and startupGuards[window.address] and (window.fullscreen or 0) == 0 then
+        clearGuard(window.address)
+        if not hl.is_key_down("Super_L") and not hl.is_key_down("Super_R") then
+            hl.dispatch(hl.dsp.window.fullscreen({ window = window, mode = "fullscreen", action = "set" }))
+        end
+    end
+    refresh()
+end)
+hl.on("window.close", function(window)
+    if window then clearGuard(window.address) end
+    refresh(window)
+end)
+hl.on("window.destroy", function(window)
+    if window then clearGuard(window.address) end
+    refresh()
+end)
+hl.on("config.unload", function()
+    for address in pairs(startupGuards) do clearGuard(address) end
+end)
 for _, event in ipairs({
-    "window.destroy", "window.move_to_workspace", "window.fullscreen",
-    "workspace.created", "workspace.removed",
+    "window.move_to_workspace", "workspace.created", "workspace.removed",
 }) do
     hl.on(event, function() refresh() end)
 end
 
 -- Rebuild per-game rules after a config reload.
 for _, window in ipairs(hl.get_windows()) do
-    if isGame(window) and not window.class:match("^steam_app_[0-9]+$")
+    if (isGame(window) or steamGame(window)) and window.class ~= ""
+        and not window.class:match("^steam_app_[0-9]+$")
         and window.class ~= "gamescope" then
-        tagClass(window.class)
+        tagClass(window.class, true)
     end
 end
 refresh()

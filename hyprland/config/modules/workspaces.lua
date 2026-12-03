@@ -95,9 +95,12 @@ local function reconcile()
                 if not first then desired[head] = { monitor = monitor.name, persistent = true } end
             end
             for _, workspace in ipairs(workspaces) do
-                desired[workspace.id] = {
-                    monitor = monitor.name, persistent = workspace.id == head or workspace.id == tail,
-                }
+                local persistent = workspace.id == head or workspace.id == tail
+                if persistent or workspace.windows > 0 or workspace.visible then
+                    desired[workspace.id] = {
+                        monitor = monitor.name, persistent = persistent,
+                    }
+                end
             end
         end
     end

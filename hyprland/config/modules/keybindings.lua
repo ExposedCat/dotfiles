@@ -11,7 +11,28 @@ local mainMod = "SUPER" -- Sets "Windows" key as main modifier
 
 -- Example binds, see https://wiki.hypr.land/configuring/core/binds/ for more
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
-hl.bind(mainMod .. " + Q", hl.dsp.window.close())
+
+-- Keep both actions on the window focused when the shortcut began.
+local closeShortcut = mainMod .. " + Q"
+local closeTarget
+hl.bind(closeShortcut, function()
+    closeTarget = hl.get_active_window()
+end, { dont_inhibit = true })
+hl.bind(closeShortcut, function()
+    local window = closeTarget
+    closeTarget = nil
+    if window and window.mapped and window.pid > 1 then
+        hl.dispatch(hl.dsp.window.kill({ window = window }))
+    end
+end, { long_press = true, dont_inhibit = true })
+hl.bind(closeShortcut, function()
+    local window = closeTarget
+    closeTarget = nil
+    if window and window.mapped then
+        hl.dispatch(hl.dsp.window.close({ window = window }))
+    end
+end, { release = true, dont_inhibit = true })
+
 hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ action = "toggle", mode = "fullscreen" }))
 hl.bind(mainMod .. " + CTRL + SHIFT + F", function() pill.open("visibility") end)
 hl.bind(mainMod .. " + M", function() pill.open("power") end)
