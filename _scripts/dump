@@ -9,7 +9,7 @@ work=$(mktemp -d "$cache/dotfiles-dump.XXXXXX")
 pending=
 trap 'if [[ -n $pending ]]; then rm -f -- "$pending"; fi; rm -rf -- "$work"' EXIT
 stage=$work/files
-mkdir -p "$stage"/{claude,services/sleep,services/mdns,fastfetch,ptyxis,gtk,xdg-desktop-portal,alsa-card-profile/mixer/profile-sets,pipewire/pipewire.conf.d,wireplumber/wireplumber.conf.d}
+mkdir -p "$stage"/{codex,services/sleep,services/mdns,fastfetch,ptyxis,gtk,xdg-desktop-portal,alsa-card-profile/mixer/profile-sets,pipewire/pipewire.conf.d,wireplumber/wireplumber.conf.d}
 
 # Read every source before writing back to the checkout.
 git ls-files -z -- codex/skills/ > "$work/skills"
@@ -19,7 +19,7 @@ while IFS= read -r -d '' path; do
     install -D -m "$(stat -c '%a' -- "$path")" -- "$installed" "$stage/$path"
 done < "$work/skills"
 
-cp -- "$HOME/.claude/CLAUDE.md" "$stage/claude/CLAUDE.md"
+cp -- "$HOME/.codex/AGENTS.md" "$stage/codex/AGENTS.md"
 ./services/sleep/manage dump "$stage/services/sleep"
 ./services/mdns/manage dump "$stage/services/mdns"
 cp -- "$config/fastfetch/"{bongo.txt,config.jsonc} "$stage/fastfetch/"

@@ -2,9 +2,14 @@
 set -euo pipefail
 
 directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-codex_skills=$HOME/.codex/skills
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+codex_directory=$HOME/.codex
+codex_skills=$codex_directory/skills
+codex_instructions=$codex_directory/AGENTS.md
 claude_directory=$HOME/.claude
-antigravity_directory=$HOME/.gemini/config
+antigravity_home=$HOME/.gemini
+antigravity_directory=$antigravity_home/config
+opencode_directory=$config/opencode
 mkdir -p "$codex_skills"
 
 tar --exclude=__pycache__ --exclude='*.py[co]' -C "$directory/../codex/skills" -cf - . |
@@ -50,7 +55,29 @@ link_skills() {
     fi
 }
 
+link_instructions() {
+    local target_file=$1
+
+    mkdir -p -- "${target_file%/*}"
+    if [[ -L $target_file && $target_file -ef $codex_instructions ]]; then
+        return 0
+    fi
+
+    ln -sfnT -- "$codex_instructions" "$target_file"
+}
+
 link_skills Claude "$claude_directory"
 link_skills Antigravity "$antigravity_directory"
 
-cp -- "$directory/CLAUDE.md" "$claude_directory/CLAUDE.md"
+install -Dm0644 -- "$directory/../codex/AGENTS.md" "$codex_instructions"
+link_instructions "$claude_directory/CLAUDE.md"
+link_instructions "$antigravity_home/AGENTS.md"
+link_instructions "$antigravity_directory/AGENTS.md"
+link_instructions "$opencode_directory/AGENTS.md"
+
+shopt -s nullglob
+for provider_config in "$HOME"/.t3/userdata/providers/antigravity/*/config; do
+    [[ -d $provider_config ]] || continue
+    link_instructions "$provider_config/AGENTS.md"
+done
+shopt -u nullglob

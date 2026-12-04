@@ -19,7 +19,7 @@ if "$auto_login" && ! "${host[@]}" bash -c 'for binary in greetd agreety uwsm; d
 fi
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 
-# Install the repository skills and share installed Codex skills with Claude and Antigravity.
+# Install the repository skills and shared global instructions for Codex, Claude, Antigravity, and OpenCode.
 ./claude/install
 
 # System sleep: install on the host, including when called from Distrobox.
