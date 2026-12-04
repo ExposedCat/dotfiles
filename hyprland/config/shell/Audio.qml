@@ -7,6 +7,8 @@ Scope {
     property bool fixture: false
     property var fixtureData: ({})
     property bool deviceControlsOpen: false
+    property bool playbackControlsOpen: false
+    property alias playback: playback
     property string basicOutputName: ""
     readonly property var nodes: fixture ? [] : Pipewire.nodes.values.filter(n => n && n.audio && !n.isStream)
     readonly property var outputs: fixture ? (fixtureData.audioOutputs || [{id: 1, name: "fixture-output", description: "Speakers"}]) : nodes.filter(n => n.isSink)
@@ -95,6 +97,7 @@ Scope {
     }
     onSourceChanged: { armed = false; arm.restart(); }
     PwObjectTracker { objects: root.fixture ? [] : [...new Set((root.deviceControlsOpen ? root.nodes : root.activeMics).concat([root.sink, root.source]).filter(n => n !== null))] }
+    PlaybackAudio { id: playback; active: root.playbackControlsOpen && !root.fixture }
     PwObjectTracker { objects: root.fixture ? [] : root.micLinks }
     Timer { id: arm; interval: 700; running: true; onTriggered: root.armed = true }
 }

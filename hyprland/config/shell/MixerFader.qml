@@ -7,6 +7,9 @@ Item {
     required property var shell
     required property var theme
     property string icon: "volume-2"
+    property string appIcon: ""
+    property string fallbackAppIcon: ""
+    property string label: ""
     property string controlId: ""
     property string selectorName: ""
     property string hint: ""
@@ -83,10 +86,20 @@ Item {
             objectName: "audioIcon:" + root.controlId
             readonly property color stateTint: root.muted ? root.theme.overviewSecondary : root.theme.overviewAccent
             enabled: root.available || root.devices.length > 0
-            icon: root.icon
-            hint: root.hint + (root.muted ? " · unmute" : " · mute") + "; right-click to choose device"
+            icon: appImage.visible ? "" : root.icon
+            hint: root.hint + (root.muted ? " · unmute" : " · mute")
+                + (root.selectorName ? "; right-click to choose device" : "")
             iconTint: hovered || activeFocus ? Qt.lighter(stateTint, 1.15) : stateTint
-            mouseButtons: Qt.LeftButton | Qt.RightButton
+            mouseButtons: root.selectorName ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+            SystemImage {
+                id: appImage
+                anchors.centerIn: parent
+                width: toggleButton.iconSize; height: width
+                iconSource: root.appIcon
+                fallbackIcon: root.fallbackAppIcon
+                symbolicColor: toggleButton.iconTint
+                opacity: root.muted ? 0.55 : 1
+            }
             onClicked: button => {
                 if (button === Qt.RightButton) root.toggleDevices(toggleButton);
                 else if (root.available) root.toggleRequested();
@@ -98,6 +111,16 @@ Item {
                     event.accepted = true;
                 }
             }
+        }
+        Text {
+            visible: root.label.length > 0
+            Layout.preferredWidth: Math.min(128, controls.width * 0.32)
+            Layout.minimumWidth: 0
+            text: root.label
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: root.theme.overviewInk
+            font: root.theme.textFont
         }
         PillSlider {
             id: fader
@@ -122,6 +145,7 @@ Item {
         IconButton {
             id: selectorButton
             objectName: root.selectorName + "Button"
+            visible: root.selectorName.length > 0
             icon: root.devicesExpanded ? "chevron-up" : "chevron-down"
             iconTint: root.devicesExpanded || hovered || activeFocus ? root.theme.overviewAccent : root.theme.overviewInk
             hint: (root.devicesExpanded ? "Hide " : "Choose ") + root.controlId.toLowerCase() + " device"

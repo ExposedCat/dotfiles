@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 
 Flickable {
     id: root
@@ -72,6 +73,34 @@ Flickable {
             onToggleRequested: root.audio.toggleMicMute()
             onFocused: slider => root.follow(slider)
             onMoved: value => root.audio.setVolume(value, true)
+        }
+        Repeater {
+            model: ScriptModel { values: Object.keys(root.audio.playback.apps) }
+            onItemRemoved: (index, item) => {
+                if (root.focusedSlider === item.slider) root.focusedSlider = null;
+            }
+            MixerFader {
+                required property string modelData
+                readonly property var streams: root.audio.playback.apps[modelData] || []
+                readonly property var metadata: streams[0]?.properties || ({})
+                readonly property string desktopId: (metadata["application.id"] || metadata["application.process.binary"] || "").replace(/\.desktop$/, "")
+                readonly property var desktopEntry: desktopId ? DesktopEntries.byId(desktopId) : null
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                shell: root.shell; theme: root.theme
+                controlId: modelData
+                label: desktopEntry?.name || metadata["application.name"] || metadata["node.name"]
+                    || metadata["media.name"] || "Application"
+                hint: label + " volume"
+                appIcon: metadata["application.icon_name"] || metadata["application.icon-name"] || ""
+                fallbackAppIcon: desktopEntry?.icon || ""
+                icon: muted ? "volume-x" : "volume-2"
+                available: streams.length > 0
+                muted: available && streams.every(stream => stream.muted)
+                backendValue: available ? Math.max(...streams.map(stream => stream.volume)) : 0
+                onToggleRequested: root.audio.playback.setMuted(modelData, !muted)
+                onFocused: slider => root.follow(slider)
+                onMoved: value => root.audio.playback.setVolume(modelData, value)
+            }
         }
     }
 }

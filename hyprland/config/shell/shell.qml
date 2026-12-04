@@ -112,6 +112,7 @@ ShellRoot {
     Audio {
         id: sound; fixture: root.fixture; fixtureData: root.fixtureData
         deviceControlsOpen: root.panel === "mixer" || root.panel === "bluetooth"
+        playbackControlsOpen: bar?.shownPanel === "mixer"
         onFixtureMicMuteRequested: muted => root.fixtureData = Object.assign({}, root.fixtureData, {micMuted: muted})
         onOsdRequested: microphone => osd.showAudio(microphone, microphone ? micVolume : volume, microphone ? micMuted : muted)
     }
