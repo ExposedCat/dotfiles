@@ -28,16 +28,16 @@ Use the helper in `scripts/desktop.py`: it creates a named Xvfb display, Openbox
 
 ## This machine
 
-The development environment is the Fedora Toolbx container named `dev`, with shared home `/var/home/kitkat`. Run the helper inside that container. In the current Codex shell:
+The development environment is the Fedora Toolbx container named `dev`, with the host user's home mounted inside it. Run the helper inside that container. From a shell already in `dev`:
 
 ```bash
-desktop="/usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
+desktop="/usr/bin/python3 $HOME/.codex/skills/isolated-gui/scripts/desktop.py"
 ```
 
 From a host shell, enter the same container:
 
 ```bash
-desktop="podman exec --user kitkat dev /usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
+desktop="podman exec --user $(id -u) dev /usr/bin/python3 $HOME/.codex/skills/isolated-gui/scripts/desktop.py"
 ```
 
 From a Flatpak sandbox that provides `flatpak-spawn`, prepend `flatpak-spawn --host` to that host command. These entry commands depend on the caller's environment; the container-local command is the verified path. Set the `desktop` variable in each shell tool call; shell variables do not persist between calls. Keep screenshots and exchanged artifacts in shared home, preferably `~/.cache/agent-desktops`, rather than relying on `/tmp`, which is private inside helper commands.
@@ -61,7 +61,7 @@ Software rendering is the default (`GSK_RENDERER=cairo`, `LIBGL_ALWAYS_SOFTWARE=
 Pass application-specific variables explicitly:
 
 ```bash
-$desktop --session brevlada-check run --cwd /var/home/kitkat/Projects/Gnome/brevlada --env LD_LIBRARY_PATH=/var/home/kitkat/Projects/Gnome/brevlada/.native/usr/lib64 --timeout 90 -- /absolute/path/to/gui-diagnostic
+$desktop --session brevlada-check run --cwd "$PWD" --env LD_LIBRARY_PATH="$PWD/.native/usr/lib64" --timeout 90 -- /absolute/path/to/gui-diagnostic
 ```
 
 Display, bus, runtime, and toolkit backend overrides are rejected. Respect each repository's launch restrictions: when diagnostics are required, launch a diagnostic rather than the real application.
@@ -70,7 +70,7 @@ Display, bus, runtime, and toolkit backend overrides are rejected. Respect each 
 
 ```bash
 $desktop --session brevlada-check windows
-$desktop --session brevlada-check screenshot /var/home/kitkat/.cache/agent-desktops/brevlada-check/desktop.png
+$desktop --session brevlada-check screenshot "$HOME/.cache/agent-desktops/brevlada-check/desktop.png"
 $desktop --session brevlada-check input -- windowactivate --sync WINDOW_ID
 $desktop --session brevlada-check input -- mousemove 430 480 click 1
 $desktop --session brevlada-check input -- key ctrl+a

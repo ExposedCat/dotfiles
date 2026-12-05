@@ -34,6 +34,7 @@ sed -E 's|(device\.profile-set = ")[^"]*/|\1|' \
 cp -- "$config/wireplumber/wireplumber.conf.d/52-bluetooth-headphones-only.conf" \
     "$stage/wireplumber/wireplumber.conf.d/"
 cp -- "$config/pipewire/pipewire.conf.d/10-min-quantum.conf" "$stage/pipewire/pipewire.conf.d/"
+./apps/prusaslicer/manage dump "$stage/apps/prusaslicer/presets"
 
 find "$stage" -type f -print0 > "$work/files-to-publish"
 while IFS= read -r -d '' source; do

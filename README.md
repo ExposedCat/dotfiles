@@ -1,25 +1,70 @@
 # Dotfiles
 
-Fedora Atomic workstation with a Hyprland and UWSM session, a Quickshell desktop,
-and a Fedora `dev` Distrobox. The [package list](hyprland-packages.md) covers
-host dependencies. The monitor and audio configuration is specific to this PC.
+Fedora 45 x86_64 workstation with a Hyprland and UWSM session, a Quickshell
+desktop, and a Fedora `dev` Distrobox. This branch supports both Fedora
+Workstation and a clean Fedora installation with no desktop environment.
 
 ## Setup
 
-Create the development container from the host if it does not exist:
+For a clean Hyprland-only system, boot the
+[Fedora Everything 45 network installer](https://fedoraproject.org/misc/#everything)
+and choose **Fedora Custom Operating System**. On the installed system, sign
+in at a text console as your normal user. Install Git with `sudo dnf5 install git`
+if needed, then clone this branch. See [What to restore](#what-to-restore)
+before starting your first desktop session.
 
 ```bash
+./_scripts/bootstrap
 ./containers/dev/create
+./hyprland/manage install
+uwsm start -e -D Hyprland hyprland.desktop
 ```
 
-Run `./_scripts/load` to apply the desktop configuration, local app builds,
-preferences, and host services. It applies Hyprland before the portal backend
-and configures greetd last. Use `./_scripts/load --skip-auto-login` if you are
-keeping GDM or have not booted into a deployment with greetd installed yet.
+On Fedora Workstation, you can select **Hyprland (uwsm-managed)** in GDM
+after installing the Hyprland configuration. On a minimal installation the
+`uwsm` command above is enough. The [host bootstrap](hyprland-packages.md)
+installs the required standalone GNOME services and schemas.
+
+Open a terminal in Hyprland and run the loader from the host shell. In the
+default Ptyxis window, the Bash profile opens a host shell.
+
+```bash
+./_scripts/load --desktop-only --skip-auto-login
+./hyprland/manage check
+./xdg-desktop-portal/manage check
+./services/secrets/manage check
+```
+
+The desktop pass installs the portal, keyring service, audio profiles, and
+desktop preferences. Then run `./_scripts/load --skip-auto-login` to add the
+Flatpaks, FLSUN presets, and locally built apps, including the screen recorder.
+The default `./_scripts/load` also configures greetd after the rest succeeds.
 
 `./_scripts/dump` captures selected installed settings back into the checkout.
 It stages all sources before updating files. Review `git diff` afterward.
 Hyprland's source configuration is edited directly in `hyprland/config/`.
+
+## What to restore
+
+- The repo restores the [HP and Dell monitor layout](hyprland/config/modules/monitors.lua),
+  [ALSA profiles](alsa-card-profile/mixer/profile-sets), [WirePlumber rules](wireplumber/wireplumber.conf.d),
+  and [PipeWire settings](pipewire/pipewire.conf.d). Monitor descriptions are matched
+  at login. The audio rules match the HDMI card's PCI address and the PodMic's
+  device ID, so check those identifiers if the hardware or slot changes.
+- The full loader restores the [FLSUN i3 C Plus presets](apps/README.md#prusaslicer-presets)
+  into the PrusaSlicer Flatpak profile. Existing presets take precedence.
+- Back up personal files, Flatpak app data under `~/.var/app`,
+  `~/.config/openlogi/`, and any custom icon theme under `~/.local/share/icons`.
+  Restore them to the new home directory. OpenLogi's
+  [portable bindings](apps/README.md#openlogi-settings) use the current home
+  directory on either install.
+- To keep saved credentials, restore `~/.local/share/keyrings/v1/` before
+  starting oo7. Restore the GOA account settings in `~/.config/goa-1.0/` if
+  needed. The keyring remains protected by its original password. Reseal it
+  after reinstall so auto-login can unlock it on the new system.
+
+Open **Online Accounts** in the launcher to add accounts or sign in again
+using the standalone GOA settings app.
 
 ## Hyprland
 
@@ -67,26 +112,28 @@ or press any key except Escape to confirm. Escape cancels the request.
 
 ## Auto-login and keyring
 
-On the host, layer `greetd` and `greetd-selinux` with rpm-ostree and boot into
-that deployment. Run `./services/login/manage install` and reboot to activate
-Hyprland auto-login. After logout, greetd shows a text login prompt. Use
-`./services/login/manage check` to verify the setup, or `revert` to select GDM
-for the next boot.
+After verifying Hyprland, run `./services/login/manage install` and reboot to
+activate auto-login. After logout, greetd shows a text login prompt.
+`./services/login/manage check` verifies the setup. The `revert` action selects
+GDM if it is installed, otherwise it restores a text login on the next boot.
 
-For automatic oo7 keyring unlocking, run `./services/secrets/manage seal` and
-enter the login keyring password. Run it again if that password changes.
-`./services/secrets/manage check` verifies the oo7 and GNOME Online Accounts
-service setup.
+For automatic oo7 unlocking, run `./services/secrets/manage seal` as your
+normal user after restoring or creating the oo7 login keyring. Enter the
+password that opens the keyring. The script tests the password against a
+private copy of the keyring and saves an encrypted systemd user credential.
+The credential is tied to the account and OS installation, so regenerate it
+after a reinstall or keyring password change. The next boot uses the new
+credential.
 
 ## Other entry points
 
 | Path | Purpose |
 | --- | --- |
-| [Desktop apps](apps/README.md) | Pinned Bazecor, OpenLogi, and `wl-screenrec` builds. The loader also installs Dokument and Sele from FlatPark and sets Dokument as the PDF viewer. |
+| [Desktop apps](apps/README.md) | Desktop Flatpaks, FLSUN presets, and pinned Bazecor, Brevlada, OpenLogi, and `wl-screenrec` builds. |
 | [Ptyxis](ptyxis/manage) | Ptyxis preferences, Fish in the `dev` container, font fallback, and the default terminal for applications that use XDG terminal selection. |
 | [Sleep](services/sleep/manage) | Deep sleep, wake diagnostics, and Logi Bolt wake rules. |
 | [mDNS](services/mdns/manage) | Resolve `.local` hostnames. Use `check` to verify. |
-| [Dev container](containers/dev/Containerfile) | Build dependencies, Fish, `tito`, and the GitHub CLI, exported to the host under `~/.local/bin/` (COPR builds are triggered from the web UI after pushing a `tito` tag; no COPR API token needed). Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
+| [Dev container](containers/dev/Containerfile) | Fedora 44 build environment with Fish, pm3, `tito`, and the GitHub CLI, exported to the host under `~/.local/bin/` (COPR builds are triggered from the web UI after pushing a `tito` tag; no COPR API token needed). Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
 | [Agent setup](claude/install) | Install shared global instructions and repo skills across Codex, Claude, Antigravity, and OpenCode. |
 
 Build output, local snapshots, and preview artifacts stay outside this checkout.
