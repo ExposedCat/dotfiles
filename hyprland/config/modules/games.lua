@@ -1,7 +1,9 @@
--- Games open fullscreen on a workspace of their own, next to the current one.
+-- Games open fullscreen on a workspace of their own, at the nearer end of the
+-- monitor's workspace list (the right end on a tie).
 -- Rules tag game windows while they map, so placement happens before the
 -- first frame and before Proton/SDL settles its window size. Later windows of a
 -- running game (launcher -> game, splash -> main window) join its workspace.
+local workspaces = require("modules.workspaces")
 local tag = "game"
 
 local function pattern(class)
@@ -81,10 +83,36 @@ hl.window_rule({
 hl.window_rule({
     name = "game-workspace",
     match = { tag = tag },
-    workspace = "emptynm",
     tile = true,
     fullscreen = true,
 })
+
+-- Both ends of a monitor's list are empty; "m~1" resolves to the leftmost.
+-- "emptynm" reuses an empty current workspace, so it wins whenever that holds.
+local leftEmpty, rightEmpty = "m~1", "emptynm"
+local nearestEmpty = rightEmpty
+local emptyRules = {}
+for side, selector in pairs({ left = leftEmpty, right = rightEmpty }) do
+    emptyRules[selector] = hl.window_rule({
+        name = "game-workspace-" .. side,
+        match = { tag = tag },
+        workspace = selector,
+        enabled = selector == nearestEmpty,
+    })
+end
+
+local function updateNearestEmpty()
+    local monitor = hl.get_active_monitor()
+    if not monitor or not monitor.active_workspace then return end
+    local list = workspaces.list(monitor)
+    for index, workspace in ipairs(list) do
+        if workspace.id == monitor.active_workspace.id then
+            local leftCloser = workspace.windows > 0 and index - 1 < #list - index
+            nearestEmpty = leftCloser and leftEmpty or rightEmpty
+        end
+    end
+    for selector, rule in pairs(emptyRules) do rule:set_enabled(selector == nearestEmpty) end
+end
 
 local function isGame(window)
     for _, name in ipairs(window.tags or {}) do
@@ -109,7 +137,7 @@ local function steamGame(window)
 end
 
 -- One rule per running game sends its new windows to the game's workspace.
--- Registered after "game-workspace", so it overrides the empty workspace.
+-- Registered after the "game-workspace-*" rules, so it overrides the empty workspace.
 local placed = {}
 local function refresh(closing)
     local desired = {}
@@ -171,9 +199,9 @@ hl.on("window.open", function(window)
         if window.floating then
             hl.dispatch(hl.dsp.window.float({ window = window, action = "unset" }))
         end
-        local id = placed[window.class] and placed[window.class].workspace or "emptynm"
+        local id = placed[window.class] and placed[window.class].workspace or nearestEmpty
         if window.workspace and window.workspace.id ~= id
-            and not (id == "emptynm" and window.workspace.windows <= 1) then
+            and not (id == nearestEmpty and window.workspace.windows <= 1) then
             hl.dispatch(hl.dsp.window.move({ window = window, workspace = id }))
         end
         hl.dispatch(hl.dsp.window.fullscreen({ window = window, mode = "fullscreen", action = "set" }))
@@ -206,6 +234,9 @@ for _, event in ipairs({
 }) do
     hl.on(event, function() refresh() end)
 end
+hl.on("monitor.focused", updateNearestEmpty)
+workspaces.onChange(updateNearestEmpty)
+updateNearestEmpty()
 
 -- Rebuild per-game rules after a config reload.
 for _, window in ipairs(hl.get_windows()) do

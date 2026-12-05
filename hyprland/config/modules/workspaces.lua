@@ -3,6 +3,7 @@
 local M = {}
 local rules = {}
 local pending = false
+local listeners = {}
 local carried = {}
 local slideSpeed = 2.2
 local carryTimeout = math.ceil(slideSpeed * 100) + 30
@@ -139,7 +140,12 @@ local function schedule()
     hl.timer(function()
         pending = false
         reconcile()
+        for _, listener in ipairs(listeners) do listener() end
     end, { timeout = 30, type = "oneshot" })
+end
+
+function M.onChange(listener)
+    table.insert(listeners, listener)
 end
 
 local function finishCarry(monitor)
