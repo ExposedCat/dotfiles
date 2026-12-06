@@ -17,14 +17,98 @@ use std::{
     time::{Duration, Instant},
 };
 const RECORD: &str = "dotfiles-hyprland-record.service";
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecordingQuality {
+    Minimal,
+    #[default]
+    Medium,
+    Lossless,
+}
+impl RecordingQuality {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "minimal" => Ok(Self::Minimal),
+            "medium" => Ok(Self::Medium),
+            "lossless" => Ok(Self::Lossless),
+            _ => bail!("Recording quality must be minimal, medium, or lossless"),
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Medium => "medium",
+            Self::Lossless => "lossless",
+        }
+    }
+    pub fn capped_dimensions(self, width: u64, height: u64) -> Option<(u64, u64)> {
+        if self != Self::Minimal {
+            return None;
+        }
+        let (limit_w, limit_h) = if width >= height {
+            (1920, 1080)
+        } else {
+            (1080, 1920)
+        };
+        if width <= limit_w && height <= limit_h {
+            return None;
+        }
+        let factor = (limit_w as f64 / width as f64).min(limit_h as f64 / height as f64);
+        let scaled_w = (((width as f64 * factor).round_ties_even() as u64) / 2 * 2).max(2);
+        let scaled_h = (((height as f64 * factor).round_ties_even() as u64) / 2 * 2).max(2);
+        Some((scaled_w, scaled_h))
+    }
+    pub fn vaapi_qp(self) -> Option<u8> {
+        match self {
+            Self::Minimal => Some(32),
+            Self::Medium => Some(22),
+            Self::Lossless => None,
+        }
+    }
+    pub fn software_crf(self) -> Option<u8> {
+        match self {
+            Self::Minimal => Some(30),
+            Self::Medium => Some(20),
+            Self::Lossless => None,
+        }
+    }
+    fn apply_wl_screenrec(
+        self,
+        command: &mut Command,
+        resolution: Option<(u64, u64)>,
+        intermediate: bool,
+    ) {
+        if let Some((w, h)) = resolution {
+            command.args(["--encode-resolution", &format!("{w}x{h}")]);
+        }
+        match self.vaapi_qp() {
+            Some(qp) => {
+                let qp = if intermediate { qp.min(18) } else { qp };
+                command.args(["--ffmpeg-encoder-options", &format!("rc_mode=CQP,qp={qp}")]);
+            }
+            None => {
+                command.args([
+                    "--no-hw",
+                    "--ffmpeg-encoder",
+                    "libx264rgb",
+                    "--encode-pixfmt",
+                    "bgr0",
+                    "--ffmpeg-encoder-options",
+                    "preset=ultrafast,qp=0",
+                ]);
+            }
+        }
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 struct RecordingOptions {
     audio: AudioOptions,
     fps: u32,
+    quality: RecordingQuality,
 }
 impl RecordingOptions {
     fn parse(args: &[String]) -> Result<Self> {
         let mut fps = 60;
+        let mut quality = RecordingQuality::default();
         let mut audio = vec![];
         let mut args = args.iter();
         while let Some(flag) = args.next() {
@@ -36,6 +120,9 @@ impl RecordingOptions {
                 if ![60, 120, 144, 165].contains(&fps) {
                     bail!("Recording frame rate must be 60, 120, 144, or 165");
                 }
+            } else if flag == "--quality" {
+                quality =
+                    RecordingQuality::parse(args.next().context("Missing recording quality")?)?;
             } else {
                 audio.push(flag.clone());
             }
@@ -43,10 +130,16 @@ impl RecordingOptions {
         Ok(Self {
             audio: AudioOptions::parse(&audio)?,
             fps,
+            quality,
         })
     }
     fn flags(&self) -> Vec<String> {
-        let mut flags = vec!["--fps".into(), self.fps.to_string()];
+        let mut flags = vec![
+            "--fps".into(),
+            self.fps.to_string(),
+            "--quality".into(),
+            self.quality.as_str().into(),
+        ];
         flags.extend(self.audio.flags().into_iter().map(String::from));
         flags
     }
@@ -614,6 +707,10 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
             .iter()
             .all(|k| n(&parts[0].1, k) == n(&rect, k))
     {
+        let scale = parts[0].0["scale"].as_f64().unwrap_or(1.);
+        let phys_w = (w as f64 * scale).round_ties_even() as u64;
+        let phys_h = (h as f64 * scale).round_ties_even() as u64;
+        let encode_resolution = options.quality.capped_dimensions(phys_w, phys_h);
         c.args([
             "--",
             "/usr/bin/wl-screenrec",
@@ -623,6 +720,9 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
         ])
         .arg(&target)
         .args(["--max-fps", &options.fps.to_string()]);
+        options
+            .quality
+            .apply_wl_screenrec(&mut c, encode_resolution, false);
         if !cursor {
             c.arg("--no-cursor");
         }
@@ -687,6 +787,7 @@ fn record_worker(
                 "--filename",
             ]);
             c.arg(&path).args(["--max-fps", &options.fps.to_string()]);
+            options.quality.apply_wl_screenrec(&mut c, None, true);
             if !cursor {
                 c.arg("--no-cursor");
             }
@@ -735,7 +836,14 @@ fn record_worker(
         {
             bail!("A display recorder produced no video");
         }
-        compose(&clips, rect, target, options.audio.enabled(), options.fps)
+        compose(
+            &clips,
+            rect,
+            target,
+            options.audio.enabled(),
+            options.fps,
+            options.quality,
+        )
     });
     if outcome.is_ok() {
         fs::remove_dir_all(&dir)?;
@@ -778,5 +886,129 @@ pub fn main(args: &[String]) -> Result<()> {
             RecordingOptions::parse(&args[4..])?,
         ),
         x => bail!("Unknown capture action: {x}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn recording_options_default_to_medium_quality() {
+        let parsed = RecordingOptions::parse(&[]).unwrap();
+        assert_eq!(parsed.fps, 60);
+        assert_eq!(parsed.quality, RecordingQuality::Medium);
+        assert_eq!(
+            parsed.flags(),
+            strings(&["--fps", "60", "--quality", "medium"])
+        );
+    }
+
+    fn command_args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn recording_options_parse_and_round_trip_quality_presets() {
+        for (name, quality, qp, crf) in [
+            ("minimal", RecordingQuality::Minimal, Some(32), Some(30)),
+            ("medium", RecordingQuality::Medium, Some(22), Some(20)),
+            ("lossless", RecordingQuality::Lossless, None, None),
+        ] {
+            let args = strings(&["--fps", "144", "--quality", name, "--speakers", "--mic"]);
+            let parsed = RecordingOptions::parse(&args).unwrap();
+            assert_eq!(parsed.fps, 144);
+            assert_eq!(parsed.quality, quality);
+            assert_eq!(parsed.quality.vaapi_qp(), qp);
+            assert_eq!(parsed.quality.software_crf(), crf);
+            assert_eq!(RecordingOptions::parse(&parsed.flags()).unwrap(), parsed);
+        }
+    }
+
+    #[test]
+    fn minimal_caps_resolution_to_1080p_without_upscaling() {
+        assert_eq!(
+            RecordingQuality::Minimal.capped_dimensions(2560, 1440),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            RecordingQuality::Minimal.capped_dimensions(3840, 2160),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            RecordingQuality::Minimal.capped_dimensions(3440, 1440),
+            Some((1920, 804))
+        );
+        assert_eq!(
+            RecordingQuality::Minimal.capped_dimensions(1440, 2560),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            RecordingQuality::Minimal.capped_dimensions(1920, 1080),
+            None
+        );
+        assert_eq!(RecordingQuality::Minimal.capped_dimensions(604, 528), None);
+        assert_eq!(RecordingQuality::Medium.capped_dimensions(2560, 1440), None);
+        assert_eq!(
+            RecordingQuality::Lossless.capped_dimensions(2560, 1440),
+            None
+        );
+    }
+
+    #[test]
+    fn wl_screenrec_args_match_each_quality_tier() {
+        let mut minimal = Command::new("/usr/bin/wl-screenrec");
+        RecordingQuality::Minimal.apply_wl_screenrec(&mut minimal, Some((1920, 1080)), false);
+        assert_eq!(
+            command_args(&minimal),
+            strings(&[
+                "--encode-resolution",
+                "1920x1080",
+                "--ffmpeg-encoder-options",
+                "rc_mode=CQP,qp=32",
+            ])
+        );
+
+        let mut minimal_intermediate = Command::new("/usr/bin/wl-screenrec");
+        RecordingQuality::Minimal.apply_wl_screenrec(&mut minimal_intermediate, None, true);
+        assert_eq!(
+            command_args(&minimal_intermediate),
+            strings(&["--ffmpeg-encoder-options", "rc_mode=CQP,qp=18"])
+        );
+
+        let mut medium = Command::new("/usr/bin/wl-screenrec");
+        RecordingQuality::Medium.apply_wl_screenrec(&mut medium, None, false);
+        assert_eq!(
+            command_args(&medium),
+            strings(&["--ffmpeg-encoder-options", "rc_mode=CQP,qp=22"])
+        );
+
+        let mut lossless = Command::new("/usr/bin/wl-screenrec");
+        RecordingQuality::Lossless.apply_wl_screenrec(&mut lossless, None, false);
+        assert_eq!(
+            command_args(&lossless),
+            strings(&[
+                "--no-hw",
+                "--ffmpeg-encoder",
+                "libx264rgb",
+                "--encode-pixfmt",
+                "bgr0",
+                "--ffmpeg-encoder-options",
+                "preset=ultrafast,qp=0",
+            ])
+        );
+    }
+
+    #[test]
+    fn recording_options_reject_missing_or_unknown_quality() {
+        assert!(RecordingOptions::parse(&strings(&["--quality"])).is_err());
+        assert!(RecordingOptions::parse(&strings(&["--quality", "ultra"])).is_err());
     }
 }

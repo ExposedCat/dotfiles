@@ -1,5 +1,8 @@
 //! Join display recordings on VA-API surfaces; retain software recovery for unsupported devices.
-use crate::{capture::intersection, util::*};
+use crate::{
+    capture::{RecordingQuality, intersection},
+    util::*,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -22,28 +25,49 @@ struct Plan {
     height: u64,
     duration: f64,
     fps: u32,
+    quality: RecordingQuality,
     audio: bool,
 }
 #[derive(Clone, Copy)]
 enum Backend<'a> {
-    Vaapi { device: &'a Path, encoder: &'a str },
+    Vaapi {
+        device: &'a Path,
+        encoder: &'a str,
+        qp: u8,
+    },
     Software,
 }
 impl Plan {
-    fn new(clips: &[(PathBuf, Value, f64)], rect: &Value, audio: bool, fps: u32) -> Result<Self> {
+    fn new(
+        clips: &[(PathBuf, Value, f64)],
+        rect: &Value,
+        audio: bool,
+        fps: u32,
+        quality: RecordingQuality,
+    ) -> Result<Self> {
         if clips.is_empty() || fps == 0 {
             bail!("No display clips or invalid frame rate");
         }
-        let scale = clips
+        let source_scale = clips
             .iter()
             .map(|(_, o, _)| o["scale"].as_f64().unwrap_or(1.))
             .fold(1., f64::max);
+        let raw_width = (n(rect, "width") * source_scale).round_ties_even() as u64 / 2 * 2;
+        let raw_height = (n(rect, "height") * source_scale).round_ties_even() as u64 / 2 * 2;
+        let (width, height, scale) = match quality.capped_dimensions(raw_width, raw_height) {
+            Some((w, h)) => {
+                let factor = (w as f64 / raw_width as f64).min(h as f64 / raw_height as f64);
+                (w, h, source_scale * factor)
+            }
+            None => (raw_width, raw_height, source_scale),
+        };
         let mut plan = Self {
             clips: vec![],
-            width: (n(rect, "width") * scale).round_ties_even() as u64 / 2 * 2,
-            height: (n(rect, "height") * scale).round_ties_even() as u64 / 2 * 2,
+            width,
+            height,
             duration: 0.,
             fps,
+            quality,
             audio,
         };
         if plan.width < 2 || plan.height < 2 {
@@ -184,15 +208,39 @@ impl Plan {
             &self.duration.to_string(),
         ]);
         match backend {
-            Backend::Vaapi { encoder, .. } => {
-                c.args(["-c:v", encoder, "-qp", "18"]);
+            Backend::Vaapi { encoder, qp, .. } => {
+                c.args(["-c:v", encoder, "-rc_mode", "CQP", "-qp", &qp.to_string()]);
             }
-            Backend::Software => {
-                c.args([
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                    "-threads", "4",
-                ]);
-            }
+            Backend::Software => match self.quality.software_crf() {
+                Some(crf) => {
+                    c.args([
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        &crf.to_string(),
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-threads",
+                        "4",
+                    ]);
+                }
+                None => {
+                    c.args([
+                        "-c:v",
+                        "libx264rgb",
+                        "-preset",
+                        "ultrafast",
+                        "-qp",
+                        "0",
+                        "-pix_fmt",
+                        "bgr0",
+                        "-threads",
+                        "4",
+                    ]);
+                }
+            },
         }
         c.args(["-movflags", "+faststart"]);
         if self.audio {
@@ -229,28 +277,34 @@ impl Plan {
             .prefix(".capture-join-")
             .suffix(".mp4")
             .tempfile_in(target.parent().context("Missing recording directory")?)?;
-        for device in devices {
-            // Radeon H.264 encoders commonly stop at 4096 pixels; HEVC can
-            // accommodate wider desktops. Other devices can reject either codec.
-            let codecs = if self.width > 4096 || self.height > 4096 {
-                ["hevc_vaapi", "h264_vaapi"]
-            } else {
-                ["h264_vaapi", "hevc_vaapi"]
-            };
-            for encoder in codecs {
-                match self.encode(
-                    staged.path(),
-                    Backend::Vaapi { device, encoder },
-                    remaining()?,
-                ) {
-                    Ok(()) => {
-                        eprintln!("Display composition used {encoder} on {}", device.display());
-                        return publish(staged, target);
+        if let Some(qp) = self.quality.vaapi_qp() {
+            for device in devices {
+                // Radeon H.264 encoders commonly stop at 4096 pixels; HEVC can
+                // accommodate wider desktops. Other devices can reject either codec.
+                let codecs = if self.width > 4096 || self.height > 4096 {
+                    ["hevc_vaapi", "h264_vaapi"]
+                } else {
+                    ["h264_vaapi", "hevc_vaapi"]
+                };
+                for encoder in codecs {
+                    match self.encode(
+                        staged.path(),
+                        Backend::Vaapi {
+                            device,
+                            encoder,
+                            qp,
+                        },
+                        remaining()?,
+                    ) {
+                        Ok(()) => {
+                            eprintln!("Display composition used {encoder} on {}", device.display());
+                            return publish(staged, target);
+                        }
+                        Err(error) => eprintln!(
+                            "GPU composition unavailable ({}, {encoder}): {error:#}",
+                            device.display()
+                        ),
                     }
-                    Err(error) => eprintln!(
-                        "GPU composition unavailable ({}, {encoder}): {error:#}",
-                        device.display()
-                    ),
                 }
             }
         }
@@ -281,6 +335,85 @@ pub fn compose(
     target: &Path,
     audio: bool,
     fps: u32,
+    quality: RecordingQuality,
 ) -> Result<()> {
-    Plan::new(clips, rect, audio, fps)?.publish(target, &devices())
+    Plan::new(clips, rect, audio, fps, quality)?.publish(target, &devices())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_plan(quality: RecordingQuality) -> Plan {
+        Plan {
+            clips: vec![Clip {
+                path: PathBuf::from("/tmp/output-0.mkv"),
+                crop: "600:400:0:0:exact=1".into(),
+                size: "600:400".into(),
+                position: "0:0".into(),
+                offset: 0.,
+            }],
+            width: 600,
+            height: 400,
+            duration: 10.,
+            fps: 60,
+            quality,
+            audio: false,
+        }
+    }
+
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn vaapi_and_software_commands_apply_quality_settings() {
+        for (quality, qp, crf) in [
+            (RecordingQuality::Minimal, 32, "30"),
+            (RecordingQuality::Medium, 22, "20"),
+        ] {
+            let plan = sample_plan(quality);
+            let qp_str = qp.to_string();
+            let vaapi = args(&plan.command(
+                Path::new("/tmp/out.mp4"),
+                Backend::Vaapi {
+                    device: Path::new("/dev/dri/renderD128"),
+                    encoder: "h264_vaapi",
+                    qp,
+                },
+            ));
+            assert!(
+                vaapi
+                    .windows(6)
+                    .any(|w| w == ["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", &qp_str])
+            );
+
+            let software = args(&plan.command(Path::new("/tmp/out.mp4"), Backend::Software));
+            assert!(
+                software
+                    .windows(6)
+                    .any(|w| w == ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf])
+            );
+        }
+
+        let lossless = args(
+            &sample_plan(RecordingQuality::Lossless)
+                .command(Path::new("/tmp/out.mp4"), Backend::Software),
+        );
+        assert!(lossless.windows(8).any(|w| {
+            w == [
+                "-c:v",
+                "libx264rgb",
+                "-preset",
+                "ultrafast",
+                "-qp",
+                "0",
+                "-pix_fmt",
+                "bgr0",
+            ]
+        }));
+    }
 }
