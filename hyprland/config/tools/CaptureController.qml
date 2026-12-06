@@ -35,6 +35,9 @@ Scope {
     property bool recordMic: false
     property int recordFps: 60
     readonly property var recordingRates: [60, 120, 144, 165]
+    property string recordQuality: "medium"
+    readonly property var recordingQualities: ["minimal", "medium", "lossless"]
+    readonly property string recordQualityLabel: recordQuality[0].toUpperCase() + recordQuality.slice(1)
     property var selection: ({x: 0, y: 0, width: 0, height: 0})
     property var strokes: []
     property var draft: null
@@ -126,6 +129,7 @@ Scope {
             recordSpeakers = !!preferences.recordSpeakers;
             recordMic = !!preferences.recordMic;
             recordFps = recordingRates.includes(preferences.recordFps) ? preferences.recordFps : 60;
+            recordQuality = recordingQualities.includes(preferences.recordQuality) ? preferences.recordQuality : "medium";
             const saved = next.mode === "share" ? null : next.selection || preferences[next.mode];
             let rect = saved;
             if (saved && saved.monitor) {
@@ -146,13 +150,17 @@ Scope {
     }
     function remember() {
         if (sharing || !data.outputs.length) return;
-        const next = Object.assign({}, preferences, {cursor: includeCursor, recordSpeakers: recordSpeakers, recordMic: recordMic, recordFps: recordFps});
+        const next = Object.assign({}, preferences, {cursor: includeCursor, recordSpeakers: recordSpeakers, recordMic: recordMic, recordFps: recordFps, recordQuality: recordQuality});
         if (selected) next[data.mode] = selection;
         preferences = next;
         savePreferences();
     }
     function cycleRecordingFps() {
         recordFps = recordingRates[(recordingRates.indexOf(recordFps) + 1) % recordingRates.length];
+        remember();
+    }
+    function cycleRecordingQuality() {
+        recordQuality = recordingQualities[(recordingQualities.indexOf(recordQuality) + 1) % recordingQualities.length];
         remember();
     }
     function savePreferences() {
@@ -245,7 +253,8 @@ Scope {
         remember();
         recordSelection = { x: left, y: top, width: w, height: h };
         recordArguments = [helper, "capture", "--session", sessionDirectory, "record", "desktop",
-                           String(left), String(top), String(w), String(h), includeCursor ? "yes" : "no", "--fps", String(recordFps)];
+                           String(left), String(top), String(w), String(h), includeCursor ? "yes" : "no",
+                           "--fps", String(recordFps), "--quality", recordQuality];
         if (recordSpeakers) recordArguments.push("--speakers");
         if (recordMic) recordArguments.push("--mic");
         if (Object.keys(heldKeys).length) recordPending = true;

@@ -292,11 +292,18 @@ PanelWindow {
             objectName: "captureToolbar"
             visible: window.current && window.selected && !controller.dragging
             enabled: !window.busy
-            readonly property int buttonCount: toolButtons.count + inkButtons.count + 1 + (window.video ? 4 : 0)
+            TextMetrics {
+                id: qualityLabelMetrics
+                font.family: "Adwaita Sans"
+                font.pixelSize: 13
+                font.weight: Font.Medium
+                text: "Lossless"
+            }
+            readonly property int buttonCount: toolButtons.count + inkButtons.count + 1 + (window.video ? 5 : 0)
             readonly property size shareSize: Qt.size(shareButton.implicitHeight, shareButton.implicitHeight)
             readonly property var horizontalSize: window.sharing ? shareSize : ({width: Math.min(scene.width - 16,
-                toolButtons.count * 38 + inkButtons.count * 24 + primaryButton.implicitWidth + (window.video ? 152 : 0) + (buttonCount - 1) * controls.spacing + 20), height: 54})
-            readonly property var verticalSize: window.sharing ? shareSize : ({width: primaryButton.implicitWidth + 20, height: Math.min(scene.height - 16, buttonCount * 36 + (buttonCount - 1) * controls.spacing + 20)})
+                toolButtons.count * 38 + inkButtons.count * 24 + primaryButton.implicitWidth + (window.video ? 152 + qualityButton.implicitWidth : 0) + (buttonCount - 1) * controls.spacing + 20), height: 54})
+            readonly property var verticalSize: window.sharing ? shareSize : ({width: Math.max(primaryButton.implicitWidth, window.video ? qualityButton.implicitWidth : 0) + 20, height: Math.min(scene.height - 16, buttonCount * 36 + (buttonCount - 1) * controls.spacing + 20)})
             readonly property var placement: Geometry.toolbar(window.localSelection, scene.width, scene.height, horizontalSize, verticalSize)
             readonly property bool vertical: placement.vertical
             x: placement.x; y: placement.y
@@ -358,6 +365,7 @@ PanelWindow {
                     ActionButton { objectName: "captureSpeakersButton"; visible: window.video; checkable: true; caption: "Record speakers " + (controller.recordSpeakers ? "On" : "Off"); icon: controller.recordSpeakers ? "volume-2" : "volume-x"; chosen: controller.recordSpeakers; onClicked: { controller.recordSpeakers = !controller.recordSpeakers; controller.remember(); } }
                     ActionButton { objectName: "captureMicButton"; visible: window.video; checkable: true; caption: "Record mic " + (controller.recordMic ? "On" : "Off"); icon: controller.recordMic ? "mic" : "mic-off"; chosen: controller.recordMic; onClicked: { controller.recordMic = !controller.recordMic; controller.remember(); } }
                     ActionButton { objectName: "captureFpsButton"; visible: window.video; caption: "Frame rate " + controller.recordFps + " FPS"; label: String(controller.recordFps); onClicked: controller.cycleRecordingFps() }
+                    ActionButton { id: qualityButton; objectName: "captureQualityButton"; visible: window.video; implicitWidth: Math.max(38, Math.ceil(qualityLabelMetrics.advanceWidth) + 14); caption: "Quality " + controller.recordQualityLabel; label: controller.recordQualityLabel; onClicked: controller.cycleRecordingQuality() }
                     ActionButton { objectName: "captureRecordButton"; visible: window.video; caption: "Start recording"; icon: "video"; onClicked: window.finish() }
                 }
             }
