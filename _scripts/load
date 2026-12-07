@@ -3,18 +3,30 @@ set -euo pipefail
 cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/.."
 trap 'printf "dotfiles load failed at line %s (exit %s).\n" "$LINENO" "$?" >&2' ERR
 
-case "$#:${1:-}" in
-    0:) auto_login=true ;;
-    1:--skip-auto-login) auto_login=false ;;
-    *) echo "Usage: $0 [--skip-auto-login]" >&2; exit 2 ;;
-esac
+auto_login=true
+install_apps=true
+for option in "$@"; do
+    case "$option" in
+        --skip-auto-login) auto_login=false ;;
+        --desktop-only) install_apps=false ;;
+        *) echo "Usage: $0 [--skip-auto-login] [--desktop-only]" >&2; exit 2 ;;
+    esac
+done
 
 host=()
 if [[ -e /run/.containerenv || -e /.dockerenv ]]; then
     host=(distrobox-host-exec)
 fi
+if "${host[@]}" test -e /run/ostree-booted; then
+    echo 'Use this branch on the Fedora host installed with DNF.' >&2
+    exit 1
+fi
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    echo 'Run ./hyprland/manage install for the first login, then run this script inside Hyprland through UWSM.' >&2
+    exit 1
+fi
 if "$auto_login" && ! "${host[@]}" bash -c 'for binary in greetd agreety uwsm; do command -v "$binary" >/dev/null || exit 1; done'; then
-    echo 'greetd, agreety and uwsm must be available on the host. Boot into the deployment with greetd installed, or use --skip-auto-login.' >&2
+    echo 'Run ./_scripts/bootstrap to install greetd and UWSM, or use --skip-auto-login.' >&2
     exit 1
 fi
 config=${XDG_CONFIG_HOME:-$HOME/.config}
@@ -22,8 +34,12 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 # Install the repository skills and shared global instructions for Codex, Claude, Antigravity, and OpenCode.
 ./claude/install
 
-# System sleep: install on the host, including when called from Distrobox.
-./services/sleep/manage install
+# Apply the PC sleep profile on hardware that exposes S3.
+if "${host[@]}" grep -qsw deep /sys/power/mem_sleep; then
+    ./services/sleep/manage install
+else
+    echo 'S3 deep sleep is unavailable. Keeping the host sleep configuration.'
+fi
 
 # LAN hostname resolution on this PC.
 ./services/mdns/manage install
@@ -31,17 +47,68 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 # Secret Service: start oo7 at desktop login and recover after bus loss.
 ./services/secrets/manage install
 
-# Install Dokument and Sele from FlatPark and set Dokument as the default PDF viewer.
+# Fastfetch
+install -d -- "$config/fastfetch"
+install -m 0644 ./fastfetch/{bongo.txt,config.jsonc} "$config/fastfetch/"
+
+# Fish
+"${host[@]}" sudo install -d -m 0755 /etc/fish/conf.d
+"${host[@]}" sudo install -m 0644 fish/*.fish /etc/fish/conf.d/
+
+# Ptyxis also installs the shared font fallback.
+./ptyxis/manage install
+
+# GTK client decorations
+install -Dm0644 ./gtk/gtk.css "$config/gtk-3.0/gtk.css"
+install -Dm0644 ./gtk/gtk.css "$config/gtk-4.0/gtk.css"
+
+# The portal backend and picker use the installed Hyprland executable.
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+./hyprland/manage install
+./xdg-desktop-portal/manage install
+
+# Audio: install profiles before enabling the WirePlumber rules.
+install -d -- "$config/alsa-card-profile/mixer/profile-sets" "$config/wireplumber/wireplumber.conf.d" "$config/pipewire/pipewire.conf.d"
+install -m 0644 ./pipewire/pipewire.conf.d/10-min-quantum.conf "$config/pipewire/pipewire.conf.d/"
+install -m 0644 ./alsa-card-profile/mixer/profile-sets/{omen-hdmi5-only,podmic-input-only}.conf "$config/alsa-card-profile/mixer/profile-sets/"
+install -m 0644 ./wireplumber/wireplumber.conf.d/{51-audio-output-cleanup,52-bluetooth-headphones-only}.conf "$config/wireplumber/wireplumber.conf.d/"
+"${host[@]}" systemctl --user restart pipewire pipewire-pulse wireplumber
+
+if "$install_apps"; then
 flathub=https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpark=https://dl.flatpark.org/flatpark.flatpakrepo
-for app in com.chipichapa.Dokument com.chipichapa.sele; do
-    if ! "${host[@]}" flatpak info "$app" >/dev/null 2>&1; then
-        "${host[@]}" flatpak --user remote-add --if-not-exists flathub "$flathub"
-        "${host[@]}" flatpak --user remote-add --if-not-exists flatpark "$flatpark"
-        "${host[@]}" flatpak --user install --noninteractive flatpark "$app"
+"${host[@]}" flatpak --user remote-add --if-not-exists flathub "$flathub"
+
+install_flatpaks() {
+    local remote=$1 repo=$2 app
+    shift 2
+    local missing=()
+    for app in "$@"; do
+        if ! "${host[@]}" flatpak info "$app" >/dev/null 2>&1; then
+            missing+=("$app")
+        fi
+    done
+    if (( ${#missing[@]} )); then
+        "${host[@]}" flatpak --user remote-add --if-not-exists "$remote" "$repo"
+        "${host[@]}" flatpak --user install --noninteractive "$remote" "${missing[@]}"
     fi
-done
+}
+
+install_flatpaks flathub "$flathub" \
+    io.github.diegopvlk.Cine org.gnome.Loupe com.valvesoftware.Steam \
+    com.github.tchx84.Flatseal org.kde.kdenlive org.kde.krita net.nokyan.Resources \
+    dev.vencord.Vesktop com.prusa3d.PrusaSlicer
+install_flatpaks flatpark "$flatpark" com.chipichapa.Dokument com.chipichapa.sele
+install_flatpaks raesir https://chipi-chapa-corp.github.io/raesir/flatpak/raesir.flatpakrepo com.chipichapa.raesir
+
 "${host[@]}" xdg-mime default com.chipichapa.Dokument.desktop application/pdf
+"${host[@]}" xdg-mime default io.github.diegopvlk.Cine.desktop \
+    video/mp4 video/x-matroska video/webm video/quicktime video/x-msvideo video/mpeg
+
+# PrusaSlicer's Flatpak chooser uses GVfs for removable drives.
+"${host[@]}" flatpak override --user \
+    '--talk-name=org.gtk.vfs.*' --filesystem=xdg-run/gvfsd com.prusa3d.PrusaSlicer
+./apps/prusaslicer/manage install
 
 # Locally built apps
 (
@@ -75,9 +142,11 @@ done
         shift
         if (( ${#host[@]} )); then
             cd "$directory"
+            export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
             "$@"
         else
-            podman exec --user "$UID" --workdir "$directory" "${DOTFILES_BUILD_CONTAINER:-dev}" "$@"
+            podman exec --user "$UID" --workdir "$directory" "${DOTFILES_BUILD_CONTAINER:-dev}" \
+                bash -c 'export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"; exec "$@"' bash "$@"
         fi
     )
 
@@ -135,6 +204,25 @@ done
             fi
             mv -- "$legacy" "$backup/"
         done
+    )
+
+    install_brevlada() (
+        local revision=2f123e4447882a533da1ff4099ad7ef0889442cc id=com.chipichapa.Brevlada
+        local directory=$state/brevlada bundle=$state/brevlada/brevlada-$revision.flatpak stage
+        if "${host[@]}" flatpak info "$id" >/dev/null 2>&1; then return; fi
+        mkdir -p "$directory"
+        if [[ ! -s $bundle ]]; then
+            checkout_app "$directory/source" https://github.com/ExposedCat/brevlada.git "$revision"
+            stage=$(mktemp -d "$directory/.build-XXXXXX")
+            trap 'rm -rf -- "$stage"' EXIT
+            "${host[@]}" flatpak-builder --disable-rofiles-fuse --user --install-deps-from=flathub \
+                --state-dir="$directory/builder" --repo="$stage/repo" \
+                "$stage/build" "$directory/source/$id.json"
+            "${host[@]}" flatpak build-bundle --runtime-repo="$flathub" \
+                "$stage/repo" "$stage/brevlada.flatpak" "$id" master
+            mv -- "$stage/brevlada.flatpak" "$bundle"
+        fi
+        "${host[@]}" flatpak --user install --noninteractive --bundle "$bundle"
     )
 
     # OpenLogi fork. Install the upstream agent unit for the local binaries.
@@ -233,39 +321,25 @@ done
             mv -- "$stage/RPMS/x86_64/$rpm.rpm" "$artifact"
         fi
         "${host[@]}" rpm -K --nosignature "$artifact"
+        if [[ $("${host[@]}" rpm -qp --qf '%{NEVRA}' "$artifact") != "$rpm" ]]; then
+            printf 'Unexpected package identity for %s\n' "$artifact" >&2
+            return 1
+        fi
         requires=$("${host[@]}" rpm -qp --requires "$artifact")
         if [[ $requires != *libavcodec.so.63* ]]; then
             printf 'The wl-screenrec RPM was built without FFmpeg 9\n' >&2
             return 1
         fi
-        "${host[@]}" rpm-ostree install --idempotent "$artifact"
-        printf 'wl-screenrec staged. Reboot to activate the RPM.\n'
+        # This RPM is built locally. Repository packages still require signatures.
+        "${host[@]}" sudo dnf5 --setopt=localpkg_gpgcheck=0 install "$artifact"
+        [[ $("${host[@]}" rpm -q --qf '%{NEVRA}' wl-screenrec) == "$rpm" ]]
     )
 
     install_bazecor
+    install_brevlada
     install_openlogi
     install_wl_screenrec
 )
-
-# Fastfetch
-install -d -- "$config/fastfetch"
-install -m 0644 ./fastfetch/{bongo.txt,config.jsonc} "$config/fastfetch/"
-
-# Fish
-sudo install -d -m 0755 /etc/fish/conf.d
-sudo install -m 0644 fish/*.fish /etc/fish/conf.d/
-
-# Ptyxis also installs the shared font fallback.
-./ptyxis/manage install
-
-# GTK client decorations
-install -Dm0644 ./gtk/gtk.css "$config/gtk-3.0/gtk.css"
-install -Dm0644 ./gtk/gtk.css "$config/gtk-4.0/gtk.css"
-
-# PrusaSlicer's bundled GTK chooser needs GVfs to list and mount removable drives.
-"${host[@]}" flatpak override --user \
-    '--talk-name=org.gtk.vfs.*' --filesystem=xdg-run/gvfsd \
-    com.prusa3d.PrusaSlicer
 
 # Remove the retired Brevlada entry only after migration to the installed app ID.
 brevlada_old_autostart=$config/autostart/io.github.ExposedCat.Brevlada.desktop
@@ -275,17 +349,7 @@ if "${host[@]}" flatpak info com.chipichapa.Brevlada >/dev/null 2>&1 \
     && grep -qx 'X-Flatpak=io.github.ExposedCat.Brevlada' "$brevlada_old_autostart"; then
     rm -- "$brevlada_old_autostart"
 fi
-
-# The portal backend and picker use the installed Hyprland executable.
-./hyprland/manage install
-./xdg-desktop-portal/manage install
-
-# Audio: install profiles before enabling the WirePlumber rules.
-install -d -- "$config/alsa-card-profile/mixer/profile-sets" "$config/wireplumber/wireplumber.conf.d" "$config/pipewire/pipewire.conf.d"
-install -m 0644 ./pipewire/pipewire.conf.d/10-min-quantum.conf "$config/pipewire/pipewire.conf.d/"
-install -m 0644 ./alsa-card-profile/mixer/profile-sets/{omen-hdmi5-only,podmic-input-only}.conf "$config/alsa-card-profile/mixer/profile-sets/"
-install -m 0644 ./wireplumber/wireplumber.conf.d/{51-audio-output-cleanup,52-bluetooth-headphones-only}.conf "$config/wireplumber/wireplumber.conf.d/"
-"${host[@]}" systemctl --user restart pipewire pipewire-pulse wireplumber
+fi
 
 # Change the next boot's login manager only after the desktop is installed.
 if "$auto_login"; then

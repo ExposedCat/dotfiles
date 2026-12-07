@@ -45,3 +45,17 @@ for bin in /usr/bin/gh /usr/bin/tito; do
         distrobox-export --bin "$bin" --export-path "$HOME/.local/bin"
     fi
 done
+
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+    rustup-init -y --profile minimal --default-toolchain stable --no-modify-path
+elif ! rustup show active-toolchain >/dev/null 2>&1; then
+    rustup default stable
+fi
+
+# Copy the image's editor into the shared home on a fresh setup.
+if [[ -x /opt/godotsteam/editor && ! -e $HOME/Applications/godot ]]; then
+    mkdir -p "$HOME/Applications/godot"
+    install -m 0755 /opt/godotsteam/editor "$HOME/Applications/godot/editor"
+    install -m 0644 /opt/godotsteam/libsteam_api.so "$HOME/Applications/godot/libsteam_api.so"
+fi
