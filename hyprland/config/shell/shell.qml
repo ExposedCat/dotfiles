@@ -251,12 +251,14 @@ ShellRoot {
                 root.gesture(parts[1], parts[2] || "");
                 return;
             }
-            if (event.name === "workspacev2" && !root.panel && (!bar.expanded || bar.desktopExpanded)) {
+            if (event.name === "workspacev2") {
                 const comma = event.data.indexOf(",");
                 const identity = comma >= 0 ? event.data.slice(0, comma) : event.data;
-                const workspace = Hyprland.workspaces.values.find(w => String(w.id) === identity);
-                osd.showWorkspace(comma >= 0 ? event.data.slice(comma + 1) : event.data,
-                    workspace?.monitor?.name || root.focusedScreen?.name || "", identity);
+                bar.workspaceActivated(identity);
+                if (!root.panel && (!bar.expanded || bar.desktopExpanded)) {
+                    osd.showWorkspace(comma >= 0 ? event.data.slice(comma + 1) : event.data,
+                        bar.workspaceMonitor(identity) || root.focusedScreen?.name || "", identity);
+                }
                 return;
             }
         }

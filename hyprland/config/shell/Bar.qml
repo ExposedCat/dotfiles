@@ -10,12 +10,13 @@ PanelWindow {
     required property var shell
     required property var theme
     readonly property alias pillTheme: colors
-    readonly property var monitorInfo: shell.fixture ? null : Hyprland.monitorFor(screen)
-    readonly property var activeWorkspace: monitorInfo?.activeWorkspace
-    readonly property bool fullscreen: shell.fixture ? !!shell.fixtureData.fullscreen : !!activeWorkspace?.hasFullscreen
+    readonly property bool fullscreen: shell.fixture ? !!shell.fixtureData.fullscreen
+        : occupancy.fullscreenOutputs.includes(screen?.name)
     readonly property bool workspaceEmpty: shell.fixture ? shell.fixtureData.workspaceEmpty === true
         : occupancy.emptyOutputs.includes(screen?.name)
     WorkspaceOccupancy { id: occupancy; enabled: !bar.shell.fixture && !!bar.screen }
+    function workspaceActivated(identity) { occupancy.activateWorkspace(identity); }
+    function workspaceMonitor(identity) { return occupancy.workspaceOutputs[String(identity)] || ""; }
     readonly property bool idleHidden: shell.pillSuppressed || (fullscreen && !shell.superHeld)
     readonly property bool pillConcealed: idleHidden || shell.pillHidden
     // Value feedback can briefly reveal the pill even while its idle state is hidden.
@@ -37,7 +38,7 @@ PanelWindow {
         ? shell.osd.output : shell.focusedScreen?.name || screen?.name || ""
     readonly property var spaces: shell.fixture
         ? (shell.fixtureData.workspacesByMonitor?.[workspaceOutput] || shell.fixtureData.workspaces || [{id: 1, active: true}, {id: 2, active: false}, {id: 3, active: false}])
-        : Hyprland.workspaces.values.filter(w => w.id > 0 && w.monitor && w.monitor.name === workspaceOutput).sort((a,b) => a.id - b.id)
+        : occupancy.workspacesByMonitor[workspaceOutput] || []
     readonly property bool desktopOverviewAvailable: workspaceEmpty && !pillConcealed
     readonly property bool desktopExpanded: desktopOverviewAvailable && !shell.panel
     readonly property bool expanded: desktopExpanded || (!pillConcealed && (hoverExpanded || trayMenu.visible))
