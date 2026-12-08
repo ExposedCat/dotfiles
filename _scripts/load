@@ -31,6 +31,9 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 # Secret Service: start oo7 at desktop login and recover after bus loss.
 ./services/secrets/manage install
 
+# Flatpak session helper: ensure host commands inherit the graphical session environment.
+./services/flatpak-session/manage install
+
 # Install Dokument and Sele from FlatPark and set Dokument as the default PDF viewer.
 flathub=https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpark=https://dl.flatpark.org/flatpark.flatpakrepo

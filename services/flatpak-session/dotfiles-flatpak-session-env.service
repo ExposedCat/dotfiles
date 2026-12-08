@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh flatpak-session-helper with the graphical session environment
+PartOf=graphical-session.target
+After=wayland-session-waitenv.service graphical-session.target
+Before=xdg-desktop-autostart.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/libexec/dotfiles/flatpak-session-env
+
+[Install]
+WantedBy=graphical-session.target

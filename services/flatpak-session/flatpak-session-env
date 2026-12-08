@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+keys=(DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE)
+declare -A session_env=()
+
+load_session_env() {
+    session_env=()
+    while IFS= read -r line; do
+        local key=${line%%=*}
+        local val=${line#*=}
+        case "$key" in
+            DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)
+                [[ -n $val ]] && session_env[$key]=$val
+                ;;
+        esac
+    done < <(systemctl --user show-environment 2>/dev/null)
+}
+
+for _ in $(seq 30); do
+    load_session_env
+    [[ -n ${session_env[WAYLAND_DISPLAY]:-} && -n ${session_env[DISPLAY]:-} ]] && break
+    sleep 0.1
+done
+
+(( ${#session_env[@]} > 0 )) || exit 0
+
+pid=$(systemctl --user show --property=MainPID --value flatpak-session-helper.service 2>/dev/null || true)
+[[ -n $pid && $pid != 0 && -r /proc/$pid/environ ]] || exit 0
+
+declare -A helper_env=()
+while IFS= read -r -d '' entry; do
+    key=${entry%%=*}
+    val=${entry#*=}
+    case "$key" in
+        DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)
+            helper_env[$key]=$val
+            ;;
+    esac
+done < "/proc/$pid/environ"
+
+stale=false
+for key in "${keys[@]}"; do
+    expected=${session_env[$key]:-}
+    if [[ -n $expected && ${helper_env[$key]:-} != "$expected" ]]; then
+        stale=true
+        break
+    fi
+done
+$stale || exit 0
+
+cgroup=$(systemctl --user show --property=ControlGroup --value flatpak-session-helper.service 2>/dev/null || true)
+procs_file=/sys/fs/cgroup${cgroup}/cgroup.procs
+if [[ -r $procs_file ]]; then
+    while IFS= read -r member; do
+        [[ -n $member && $member != "$pid" ]] || continue
+        exe=$(readlink -f "/proc/$member/exe" 2>/dev/null || true)
+        if [[ $exe != /usr/libexec/p11-kit/p11-kit-server ]]; then
+            printf 'flatpak-session-helper.service has active child PID %s (%s); skipping restart.\n' "$member" "${exe:-unknown}" >&2
+            exit 0
+        fi
+    done < "$procs_file"
+fi
+
+systemctl --user try-restart flatpak-session-helper.service
