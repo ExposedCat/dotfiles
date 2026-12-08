@@ -109,6 +109,43 @@ hl.window_rule({
     suppress_event = "maximize fullscreenoutput",
 })
 
+-- Telegram's Wayland Mini Apps run in a frameless GTK4/WebKitGTK -webviewhelper
+-- window whose HTML shell keeps a 14/12/14/16 px drop-shadow gutter unless the
+-- client is told it is fullscreen. Hyprland ignores the xdg_surface geometry
+-- origin, which shifts content down-right and clips the opposite edges.
+local telegramMiniAppTag = "telegram-mini-app"
+
+local function isTelegramMiniApp(window)
+    if window.xwayland or window.pid <= 0 then return false end
+    local cmdline = io.open("/proc/" .. window.pid .. "/cmdline", "rb")
+    if not cmdline then return false end
+    local raw = cmdline:read("*a")
+    cmdline:close()
+    return raw ~= nil and raw:find("\0-webviewhelper\0", 1, true) ~= nil
+end
+
+local function applyTelegramMiniAppState(window)
+    if not window or not isTelegramMiniApp(window) then return end
+    hl.dispatch(hl.dsp.window.tag({ window = window, tag = "+" .. telegramMiniAppTag }))
+    if window.fullscreen_client ~= 2 then
+        hl.dispatch(hl.dsp.window.fullscreen_state({
+            internal = window.fullscreen,
+            client = 2,
+            action = "set",
+            window = window,
+        }))
+    end
+end
+
+hl.window_rule({
+    name = "telegram-mini-apps",
+    match = { tag = telegramMiniAppTag },
+    sync_fullscreen = false,
+    suppress_event = "fullscreen",
+})
+hl.on("window.open", applyTelegramMiniAppState)
+for _, window in ipairs(hl.get_windows()) do applyTelegramMiniAppState(window) end
+
 hl.window_rule({
     -- Fix some dragging issues with XWayland
     name  = "fix-xwayland-drags",
