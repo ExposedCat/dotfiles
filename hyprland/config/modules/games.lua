@@ -121,18 +121,22 @@ local function isGame(window)
     return false
 end
 
--- Native Linux games have no common class. Steam exports SteamGameId to the
--- processes it launches; Proton windows are covered by the rules above.
+-- Native Linux games and Wayland-native Proton windows have no steam_app_* class.
+-- Steam and Raesir export SteamGameId or SteamAppId to launched processes.
 local function steamGame(window)
     if window.class == "" or window.title == "" or window.class:match("^steam")
         or window.class == "gamescope" or not window.pid or window.pid <= 0 then
+        return false
+    end
+    local title = window.initial_title or window.title or ""
+    if title == "" or title == "wgc" or title == "Wargaming.net Game Center" then
         return false
     end
     local file = io.open("/proc/" .. window.pid .. "/environ", "rb")
     if not file then return false end
     local environ = "\0" .. (file:read("a") or "")
     file:close()
-    local id = environ:match("\0SteamGameId=([^\0]*)")
+    local id = environ:match("\0SteamGameId=([^\0]*)") or environ:match("\0SteamAppId=([^\0]*)")
     return id ~= nil and id ~= "" and id ~= "0"
 end
 

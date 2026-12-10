@@ -16,6 +16,7 @@ pub fn main(args: &[String]) -> Result<()> {
         "vpn-list" => emit(&vpn_list()),
         "vpn" => vpn(arg(args, 1)?, arg(args, 2)?),
         "audio-levels" => crate::visualizer::run(),
+        "frozen-games-watch" => crate::frozen_games::watch(),
         "stats-watch" => {
             let mut sampler = Sampler::new(PathBuf::from("/"));
             loop {

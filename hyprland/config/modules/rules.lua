@@ -21,6 +21,12 @@ hl.layer_rule({
     match = { namespace = "^dotfiles-screen-corners$" },
     no_anim = true,
 })
+hl.layer_rule({
+    name = "frozen-game-blur",
+    match = { namespace = "^dotfiles-frozen-game$" },
+    blur = true,
+    ignore_alpha = 0.01,
+})
 
 -- Capture tools must appear immediately, with no layer fade.
 hl.layer_rule({
