@@ -1,22 +1,38 @@
+use crate::capture_wayland::{
+    LogicalRect, MonitorSpec, OutputBatch, WaylandCapturer, crop_region_from_outputs,
+    encode_png_fast, frame_window_raw, sample_bmp_pixel,
+};
 use crate::recording_audio::Options as AudioOptions;
 use crate::recording_compose::compose;
 use crate::util::*;
 use anyhow::{Context, Result, bail};
-use image::{ImageFormat, Rgb, RgbImage, imageops};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Cursor, Read, Write},
-    os::unix::{net::UnixStream, process::CommandExt},
+    io::{BufRead, BufReader, Read, Write},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
+use wl_clipboard_rs::copy::{MimeType, Options as CopyOptions, Source as CopySource};
+
 const RECORD: &str = "dotfiles-hyprland-record.service";
+const WORKER_SOCKET: &str = "dotfiles-capture-worker.sock";
+
+static CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecordingQuality {
     Minimal,
@@ -144,6 +160,24 @@ impl RecordingOptions {
         flags
     }
 }
+
+fn hypr_socket_path(filename: &str) -> Result<PathBuf> {
+    let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
+        .context("HYPRLAND_INSTANCE_SIGNATURE is not set")?;
+    Ok(runtime()?.join("hypr").join(sig).join(filename))
+}
+
+fn hypr_json(command_str: &str) -> Result<Value> {
+    let path = hypr_socket_path(".socket.sock")?;
+    let mut stream = UnixStream::connect(&path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(command_str.as_bytes())?;
+    let mut buf = Vec::with_capacity(4096);
+    stream.read_to_end(&mut buf)?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+
 fn preferences_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("dotfiles/hyprland/capture.json")
 }
@@ -159,7 +193,7 @@ fn recording() -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
-fn output_path(kind: &str) -> Result<PathBuf> {
+fn resolve_output_dir(kind: &str) -> Result<PathBuf> {
     let image = kind == "image";
     let base = run(&["xdg-user-dir", if image { "PICTURES" } else { "VIDEOS" }])
         .ok()
@@ -168,12 +202,19 @@ fn output_path(kind: &str) -> Result<PathBuf> {
         .unwrap_or_else(|| home().join(if image { "Pictures" } else { "Videos" }));
     let dir = base.join(if image { "Screenshots" } else { "Recordings" });
     fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!(
+    Ok(dir)
+}
+fn next_output_path(dir: &Path, kind: &str) -> PathBuf {
+    dir.join(format!(
         "{}.{}",
         chrono::Local::now().format("capture-%Y%m%d-%H%M%S-%6f"),
-        if image { "png" } else { "mp4" }
-    )))
+        if kind == "image" { "png" } else { "mp4" }
+    ))
 }
+fn output_path(kind: &str) -> Result<PathBuf> {
+    Ok(next_output_path(&resolve_output_dir(kind)?, kind))
+}
+
 pub fn intersection(rect: &Value, out: &Value) -> Value {
     let x = n(rect, "x").max(n(out, "x"));
     let y = n(rect, "y").max(n(out, "y"));
@@ -194,62 +235,10 @@ fn selected<'a>(rect: &Value, outputs: &'a Value) -> Vec<(&'a Value, Value)> {
         })
         .collect()
 }
-fn frame_window(window: &RgbImage) -> Result<RgbImage> {
-    const PADDING: u32 = 24;
-    const RADIUS: u32 = 10;
-    let (w, h) = window.dimensions();
-    let width = w.checked_add(2 * PADDING).context("Window is too wide")?;
-    let height = h.checked_add(2 * PADDING).context("Window is too tall")?;
-    if w == 0 || h == 0 || u64::from(width) * u64::from(height) > 256_000_000 {
-        bail!("Capture dimensions exceed the image limit");
-    }
-    let mut framed = RgbImage::from_pixel(width, height, Rgb([255; 3]));
-    imageops::replace(&mut framed, window, PADDING.into(), PADDING.into());
 
-    // Blend the four corner arcs into the white frame at pixel centers.
-    let radius = RADIUS.min(w / 2).min(h / 2);
-    for y in 0..radius {
-        for x in 0..radius {
-            let dx = (radius - x) as f32 - 0.5;
-            let dy = (radius - y) as f32 - 0.5;
-            let coverage = (radius as f32 + 0.5 - dx.hypot(dy)).clamp(0., 1.);
-            for (cx, cy) in [
-                (x, y),
-                (w - 1 - x, y),
-                (x, h - 1 - y),
-                (w - 1 - x, h - 1 - y),
-            ] {
-                let pixel = framed.get_pixel_mut(PADDING + cx, PADDING + cy);
-                for channel in &mut pixel.0 {
-                    *channel = (255. - f32::from(255 - *channel) * coverage).round() as u8;
-                }
-            }
-        }
-    }
-    Ok(framed)
-}
-fn capture_window(directory: &Path, cursor: bool) -> Result<()> {
-    let active = json(&["hyprctl", "activewindow", "-j"])?;
-    let id = active["stableId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .context("No active window is available to capture")?;
-    let source = directory.join("window.ppm");
-    let mut grim = command(&["grim", "-T", id, "-t", "ppm"]);
-    if cursor {
-        grim.arg("-c");
-    }
-    grim.arg(&source);
-    output(grim, None, Duration::from_secs(10)).context("Could not capture the active window")?;
-    let window = image::open(source)?.into_rgb8();
-    let mut png = Cursor::new(Vec::new());
-    frame_window(&window)?.write_to(&mut png, ImageFormat::Png)?;
-    save_screenshot(png.into_inner())
-}
-fn capture_outputs(monitors: &Value, directory: &Path, with_cursor: bool) -> Result<Value> {
-    let mut outputs = vec![];
-    let mut jobs = vec![];
-    for (i, m) in rows(monitors).iter().enumerate() {
+fn parse_monitors(monitors: &Value) -> Result<Vec<MonitorSpec>> {
+    let mut specs = Vec::new();
+    for m in rows(monitors) {
         if m["disabled"] == true {
             continue;
         }
@@ -257,38 +246,148 @@ fn capture_outputs(monitors: &Value, directory: &Path, with_cursor: bool) -> Res
             .as_f64()
             .filter(|&s| s > 0.)
             .context("Invalid monitor scale")?;
+        let transform = m["transform"].as_u64().unwrap_or(0);
         let (mut w, mut h) = (n(m, "width"), n(m, "height"));
-        if m["transform"].as_u64().unwrap_or(0) % 2 == 1 {
+        if transform % 2 == 1 {
             std::mem::swap(&mut w, &mut h);
         }
-        let plain = directory.join(format!("screen-{i}.ppm"));
-        let cursor = directory.join(format!("screen-{i}-cursor.ppm"));
-        let mut capture = command(&["grim", "-t", "ppm", "-o", s(m, "name")]);
-        capture.arg(&plain);
-        jobs.push(capture);
-        let mut output = json!({"name":m["name"],"x":m["x"],"y":m["y"],"width":w/scale,"height":h/scale,"scale":scale,"focused":m["focused"],"plain":url::Url::from_file_path(plain).unwrap().as_str()});
-        if with_cursor {
-            let mut capture = command(&["grim", "-c", "-t", "ppm", "-o", s(m, "name")]);
-            capture.arg(&cursor);
-            jobs.push(capture);
-            output["cursor"] = json!(url::Url::from_file_path(cursor).unwrap().as_str());
-        }
-        outputs.push(output);
+        specs.push(MonitorSpec {
+            name: s(m, "name").into(),
+            x: n(m, "x"),
+            y: n(m, "y"),
+            width: w / scale,
+            height: h / scale,
+            scale,
+            transform,
+            focused: m["focused"] == true,
+        });
     }
-    // At most four grim processes, matching the original capture batch.
-    while !jobs.is_empty() {
-        let batch: Vec<_> = jobs.drain(..jobs.len().min(4)).collect();
-        let handles: Vec<_> = batch
-            .into_iter()
-            .map(|c| std::thread::spawn(|| output(c, None, Duration::from_secs(10))))
-            .collect();
-        for h in handles {
-            h.join()
-                .map_err(|_| anyhow::anyhow!("Capture worker failed"))??;
-        }
-    }
-    Ok(json!(outputs))
+    Ok(specs)
 }
+
+fn outputs_to_json(batch: &OutputBatch) -> Value {
+    let rows: Vec<Value> = batch
+        .outputs
+        .iter()
+        .map(|o| {
+            let mut obj = json!({
+                "name": o.monitor.name,
+                "x": o.monitor.x,
+                "y": o.monitor.y,
+                "width": o.monitor.width,
+                "height": o.monitor.height,
+                "scale": o.monitor.scale,
+                "focused": o.monitor.focused,
+                "plain": url::Url::from_file_path(&o.plain_path).unwrap().as_str(),
+            });
+            if let Some(cursor_path) = &o.cursor_path {
+                obj["cursor"] = json!(url::Url::from_file_path(cursor_path).unwrap().as_str());
+            }
+            if let Some(cur) = &batch.cursor
+                && cur.output_name == o.monitor.name
+            {
+                let scale = o.monitor.scale;
+                obj["cursorSprite"] = json!({
+                    "url": url::Url::from_file_path(&cur.path).unwrap().as_str(),
+                    "x": cur.pixel_x as f64 / scale,
+                    "y": cur.pixel_y as f64 / scale,
+                    "width": cur.width as f64 / scale,
+                    "height": cur.height as f64 / scale,
+                });
+            }
+            obj
+        })
+        .collect();
+    json!(rows)
+}
+
+fn write_file_fast(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().context("No parent directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(data)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn copy_png_in_process(png: Vec<u8>, generation: u64) -> Result<()> {
+    if generation < CLIPBOARD_GENERATION.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut options = CopyOptions::new();
+    options
+        .foreground(true)
+        .omit_additional_text_mime_types(true);
+    let prepared = options.prepare_copy(
+        CopySource::Bytes(png.into_boxed_slice()),
+        MimeType::Specific("image/png".into()),
+    )?;
+    std::thread::spawn(move || {
+        let _ = prepared.serve();
+    });
+    Ok(())
+}
+
+fn save_screenshot_daemon(png: Vec<u8>, dir: &Path, generation: u64) -> Result<PathBuf> {
+    let target = next_output_path(dir, "image");
+    copy_png_in_process(png.clone(), generation)?;
+    write_file_fast(&target, &png)?;
+    Ok(target)
+}
+
+fn save_screenshot(image: Vec<u8>) -> Result<PathBuf> {
+    let target = output_path("image")?;
+    write_file_fast(&target, &image)?;
+    status(
+        command(&["wl-copy", "--type", "image/png"]),
+        Some(image),
+        Duration::from_secs(5),
+    )?;
+    println!("{}", target.display());
+    Ok(target)
+}
+
+fn active_window_meta() -> Result<(String, Value)> {
+    let active = hypr_json("j/activewindow")?;
+    let id = active["stableId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("No active window is available to capture")?
+        .to_string();
+    let x = active["at"][0].as_f64().unwrap_or(0.);
+    let y = active["at"][1].as_f64().unwrap_or(0.);
+    let w = active["size"][0].as_f64().unwrap_or(0.);
+    let h = active["size"][1].as_f64().unwrap_or(0.);
+    let floating = active["floating"] == true;
+    let fullscreen = active["fullscreen"].as_i64().unwrap_or(0) != 0;
+    let radius = if floating && !fullscreen { 10 } else { 0 };
+    let flash = json!({
+        "event": "flash",
+        "x": x,
+        "y": y,
+        "width": w,
+        "height": h,
+        "radius": radius,
+    });
+    Ok((id, flash))
+}
+
+fn capture_window_standalone(cursor: bool) -> Result<()> {
+    let (id, _) = active_window_meta()?;
+    let mut capturer = WaylandCapturer::connect(false)?;
+    let captured = capturer.capture_window(&id, cursor)?;
+    let (fw, fh, rgb) = frame_window_raw(
+        &captured.raw,
+        captured.width,
+        captured.height,
+        captured.stride,
+        captured.format,
+        captured.y_invert,
+    )?;
+    let png = encode_png_fast(&rgb, fw, fh)?;
+    save_screenshot(png)?;
+    Ok(())
+}
+
 fn capture_ipc(args: &[&str]) -> Result<String> {
     let mut c = command(&[
         "quickshell",
@@ -301,6 +400,7 @@ fn capture_ipc(args: &[&str]) -> Result<String> {
     c.args(args);
     output(c, None, Duration::from_secs(2))
 }
+
 fn cancel_capture_ui(pid: u32, directory: &Path) {
     let cmd = command(&[
         "quickshell",
@@ -314,9 +414,8 @@ fn cancel_capture_ui(pid: u32, directory: &Path) {
     ]);
     let _ = output(cmd, None, Duration::from_secs(2));
 }
+
 fn open_warm(directory: &Path, stop: Option<&AtomicBool>) -> Result<bool> {
-    // Keep the connection open until completion so the warm UI can release
-    // its surfaces if this caller exits or loses the acknowledgement.
     let mut client = match UnixStream::connect(runtime()?.join("dotfiles-capture.sock")) {
         Ok(client) => client,
         Err(e)
@@ -382,10 +481,80 @@ fn open_warm(directory: &Path, stop: Option<&AtomicBool>) -> Result<bool> {
     }
     Ok(true)
 }
+
+fn try_worker_request(request: &Value, stop: Option<&AtomicBool>) -> Result<Option<Value>> {
+    let mut client = match UnixStream::connect(runtime()?.join(WORKER_SOCKET)) {
+        Ok(c) => c,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    client.set_write_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(client, "{request}")?;
+    client.flush()?;
+
+    if let Some(stop) = stop {
+        client.set_nonblocking(true)?;
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(Some(json!({"ok": true, "cancelled": true})));
+            }
+            let mut pfd = libc::pollfd {
+                fd: client.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd, 1, 25) };
+            if rc > 0 {
+                match client.read(&mut buf) {
+                    Ok(0) => bail!("Capture worker disconnected before replying"),
+                    Ok(n) => {
+                        bytes.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = bytes.iter().position(|&b| b == b'\n') {
+                            return Ok(Some(serde_json::from_slice(&bytes[..pos])?));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+    } else {
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            bail!("Capture worker disconnected before replying");
+        }
+        Ok(Some(serde_json::from_str(&line)?))
+    }
+}
+
 fn select(mode: &str) -> Result<()> {
     if !["region", "window", "record", "color"].contains(&mode) {
         bail!("Invalid capture mode");
     }
+    if let Some(reply) = try_worker_request(&json!({"action": "select", "mode": mode}), None)? {
+        if reply["ok"] == true {
+            if let Some(path) = reply["path"].as_str() {
+                println!("{path}");
+            }
+            return Ok(());
+        }
+        if let Some(err) = reply["error"].as_str() {
+            bail!("{err}");
+        }
+        return Ok(());
+    }
+
     if mode == "record" && recording() {
         let _ = capture_ipc(&["recordingStopped"]);
         run(&["systemctl", "--user", "stop", RECORD])?;
@@ -394,27 +563,35 @@ fn select(mode: &str) -> Result<()> {
     let Some(_lock) = try_lock(&runtime()?.join("dotfiles-capture.lock"))? else {
         return Ok(());
     };
+    if mode == "window" {
+        return capture_window_standalone(preferences()["cursor"] == true);
+    }
     let dir = tempfile::Builder::new()
         .prefix("dotfiles-capture-")
         .tempdir_in(runtime()?)?;
-    if mode == "window" {
-        return capture_window(dir.path(), preferences()["cursor"] == true);
-    }
     let picker = mode == "color";
-    let monitors = json(&["hyprctl", "monitors", "-j"])?;
-    let outputs = capture_outputs(&monitors, dir.path(), !picker)?;
-    if rows(&outputs).is_empty() {
+    let monitors = parse_monitors(&hypr_json("j/monitors")?)?;
+    if monitors.is_empty() {
         bail!("No active displays are available");
     }
+    let mut capturer = WaylandCapturer::connect(false)?;
+    let batch = capturer.capture_outputs(&monitors, dir.path(), !picker)?;
+    let outputs = outputs_to_json(&batch);
     if picker {
         atomic_json(
             &dir.path().join("session.json"),
             &json!({"outputs": outputs}),
         )?;
         run_capture_ui(dir.path(), "color-picker.qml", None)?;
-        return copy_picked_color(dir.path(), &outputs);
+        return copy_picked_color(dir.path(), &outputs, false);
     }
-    let data = json!({"mode":mode,"outputs":outputs,"render":dir.path().join("render.png"),"selection":null,"preferences":preferences()});
+    let data = json!({
+        "mode": mode,
+        "outputs": outputs,
+        "render": dir.path().join("render.bmp"),
+        "selection": null,
+        "preferences": preferences()
+    });
     atomic_json(&dir.path().join("session.json"), &data)?;
     if !open_warm(dir.path(), None)? {
         run_capture_ui(dir.path(), "capture.qml", None)?;
@@ -428,6 +605,7 @@ fn select(mode: &str) -> Result<()> {
     }
     Ok(())
 }
+
 fn run_capture_ui(directory: &Path, config: &str, stop: Option<&AtomicBool>) -> Result<()> {
     let mut c = command(&[
         "quickshell",
@@ -436,8 +614,6 @@ fn run_capture_ui(directory: &Path, config: &str, stop: Option<&AtomicBool>) -> 
     ]);
     c.env("DOTFILES_CAPTURE_SESSION", directory);
     let parent = std::process::id() as libc::pid_t;
-    // Standalone windows must also disappear if their caller exits. Checking
-    // the parent after arming the signal covers an exit during the fork.
     unsafe {
         c.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
@@ -451,7 +627,6 @@ fn run_capture_ui(directory: &Path, config: &str, stop: Option<&AtomicBool>) -> 
     }
     let status = if let Some(stop) = stop {
         use wait_timeout::ChildExt;
-        // The portal picker reserves stdout for its selection response.
         let mut child = c.stdout(Stdio::from(std::io::stderr())).spawn()?;
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -485,6 +660,7 @@ fn run_capture_ui(directory: &Path, config: &str, stop: Option<&AtomicBool>) -> 
     }
     Ok(())
 }
+
 pub fn select_share_region(
     source: &Value,
     stop: &AtomicBool,
@@ -493,24 +669,17 @@ pub fn select_share_region(
     if source["kind"] != "screen" {
         bail!("Regions can only be selected on a monitor");
     }
-    let Some(_lock) = try_lock(&runtime()?.join("dotfiles-capture.lock"))? else {
-        bail!("Another capture selector is open");
-    };
-    let dir = tempfile::Builder::new()
-        .prefix("dotfiles-capture-")
-        .tempdir_in(runtime()?)?;
-    let monitors = json(&["hyprctl", "monitors", "-j"])?;
-    let enabled: Vec<_> = rows(&monitors)
+    let monitors_val = hypr_json("j/monitors")?;
+    let enabled: Vec<_> = rows(&monitors_val)
         .iter()
         .filter(|monitor| monitor["disabled"] != true)
         .collect();
-    let selected = enabled
+    let selected_mon = enabled
         .iter()
         .copied()
         .find(|monitor| monitor["name"] == source["output"]);
-    // Gallery samples can name outputs that aren't attached to this machine.
     let monitor = if preview {
-        selected
+        selected_mon
             .or_else(|| {
                 enabled
                     .iter()
@@ -519,10 +688,52 @@ pub fn select_share_region(
             })
             .or_else(|| enabled.first().copied())
     } else {
-        selected
+        selected_mon
     }
     .context("The selected monitor is unavailable")?;
-    let outputs = capture_outputs(&json!([monitor]), dir.path(), false)?;
+
+    let monitor_name = s(monitor, "name").to_string();
+    let specs = parse_monitors(&json!([monitor]))?;
+    let output_meta = json!({
+        "name": specs[0].name,
+        "x": specs[0].x,
+        "y": specs[0].y,
+        "width": specs[0].width,
+        "height": specs[0].height,
+        "scale": specs[0].scale,
+        "focused": specs[0].focused,
+    });
+
+    if let Some(reply) = try_worker_request(
+        &json!({"action": "share", "output": monitor_name}),
+        Some(stop),
+    )? {
+        if stop.load(Ordering::Relaxed) || reply["cancelled"] == true {
+            return Ok(None);
+        }
+        if let Some(error) = reply["error"].as_str() {
+            bail!("{error}");
+        }
+        if reply["selection"].is_null() {
+            return Ok(None);
+        }
+        return share_region_coordinates(
+            &reply["selection"],
+            &output_meta,
+            (!preview).then_some(source),
+        )
+        .map(Some);
+    }
+
+    let Some(_lock) = try_lock(&runtime()?.join("dotfiles-capture.lock"))? else {
+        bail!("Another capture selector is open");
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("dotfiles-capture-")
+        .tempdir_in(runtime()?)?;
+    let mut capturer = WaylandCapturer::connect(false)?;
+    let batch = capturer.capture_outputs(&specs, dir.path(), false)?;
+    let outputs = outputs_to_json(&batch);
     if stop.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -550,6 +761,7 @@ pub fn select_share_region(
     )
     .map(Some)
 }
+
 fn share_region_coordinates(
     selection: &Value,
     output: &Value,
@@ -568,8 +780,6 @@ fn share_region_coordinates(
             Some(source) => source[length].as_i64().context("Missing monitor size")?,
             None => output_extent.round() as i64,
         };
-        // The portal takes monitor-local logical coordinates, as does the
-        // screenshot overlay. Permit only rounding of fractional output sizes.
         if limit <= 0 || (output_extent - limit as f64).abs() > 1. {
             bail!("The monitor size changed while selecting the sharing region");
         }
@@ -585,7 +795,8 @@ fn share_region_coordinates(
     let (y, height) = axis("y", "height")?;
     Ok([x, y, width, height])
 }
-fn copy_picked_color(directory: &Path, outputs: &Value) -> Result<()> {
+
+fn copy_picked_color(directory: &Path, outputs: &Value, in_daemon: bool) -> Result<()> {
     let result = match fs::read(directory.join("result.json")) {
         Ok(result) => serde_json::from_slice::<Value>(&result)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -598,19 +809,32 @@ fn copy_picked_color(directory: &Path, outputs: &Value) -> Result<()> {
     let path = url::Url::parse(s(output, "plain"))?
         .to_file_path()
         .map_err(|_| anyhow::anyhow!("Invalid display capture path"))?;
-    let image = image::open(path)?.into_rgb8();
     let coordinate = |key| result[key].as_u64().and_then(|n| u32::try_from(n).ok());
-    let pixel = coordinate("x")
+    let (x, y) = coordinate("x")
         .zip(coordinate("y"))
-        .and_then(|(x, y)| image.get_pixel_checked(x, y))
         .context("The selected pixel is outside the display capture")?;
-    let [r, g, b] = pixel.0;
-    status(
-        command(&["wl-copy", "--type", "text/plain"]),
-        Some(format!("#{r:02X}{g:02X}{b:02X}").into_bytes()),
-        Duration::from_secs(5),
-    )
+    let [r, g, b] = sample_bmp_pixel(&path, x, y)?;
+    let hex = format!("#{r:02X}{g:02X}{b:02X}").into_bytes();
+    if in_daemon {
+        let mut options = CopyOptions::new();
+        options.foreground(true);
+        let prepared = options.prepare_copy(
+            CopySource::Bytes(hex.into_boxed_slice()),
+            MimeType::Specific("text/plain".into()),
+        )?;
+        std::thread::spawn(move || {
+            let _ = prepared.serve();
+        });
+        Ok(())
+    } else {
+        status(
+            command(&["wl-copy", "--type", "text/plain"]),
+            Some(hex),
+            Duration::from_secs(5),
+        )
+    }
 }
+
 fn session(args: &[String]) -> Result<(PathBuf, Value, Vec<String>)> {
     let mut args = args.to_vec();
     let dir = if args.first().is_some_and(|a| a == "--session") {
@@ -626,28 +850,707 @@ fn session(args: &[String]) -> Result<(PathBuf, Value, Vec<String>)> {
     let data = read_json(&dir.join("session.json"))?;
     Ok((dir, data, args))
 }
+
+fn load_render_as_png(path: &Path) -> Result<Vec<u8>> {
+    let raw = fs::read(path)?;
+    if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok(raw);
+    }
+    let img = image::load_from_memory(&raw)?.into_rgb8();
+    let (w, h) = img.dimensions();
+    encode_png_fast(img.as_raw(), w, h)
+}
+
 fn export(dir: &Path, data: &Value) -> Result<()> {
     let path = PathBuf::from(s(data, "render"));
     if path.parent() != Some(dir) || path.is_symlink() || !path.is_file() {
         bail!("The selected image could not be rendered");
     }
-    let image = fs::read(path)?;
-    if !image.starts_with(b"\x89PNG\r\n\x1a\n") {
-        bail!("The rendered image is not a PNG");
-    }
-    save_screenshot(image)
-}
-fn save_screenshot(image: Vec<u8>) -> Result<()> {
-    let target = output_path("image")?;
-    atomic(&target, &image)?;
-    status(
-        command(&["wl-copy", "--type", "image/png"]),
-        Some(image),
-        Duration::from_secs(5),
-    )?;
-    println!("{}", target.display());
+    let png = load_render_as_png(&path)?;
+    save_screenshot(png)?;
     Ok(())
 }
+
+// --- Resident capture daemon (spawned by capture-daemon.qml) ---
+
+struct ActiveSession {
+    id: u64,
+    _dir: tempfile::TempDir,
+    dir_path: PathBuf,
+    batch: OutputBatch,
+    waiter: Option<UnixStream>,
+    share: bool,
+}
+
+struct Daemon {
+    capturer: WaylandCapturer,
+    monitors: Vec<MonitorSpec>,
+    monitors_dirty: bool,
+    prefs: Value,
+    prefs_mtime: Option<SystemTime>,
+    pictures_dir: PathBuf,
+    next_session_id: u64,
+    active_session: Option<ActiveSession>,
+    color_busy: Arc<AtomicBool>,
+    out: Arc<Mutex<std::io::Stdout>>,
+}
+
+impl Daemon {
+    fn new() -> Result<Self> {
+        let capturer = WaylandCapturer::connect(true)?;
+        let monitors = hypr_json("j/monitors")
+            .and_then(|v| parse_monitors(&v))
+            .unwrap_or_default();
+        let prefs_path = preferences_path();
+        let prefs_mtime = fs::metadata(&prefs_path).and_then(|m| m.modified()).ok();
+        let prefs = preferences();
+        let pictures_dir = resolve_output_dir("image")?;
+        Ok(Self {
+            capturer,
+            monitors,
+            monitors_dirty: false,
+            prefs,
+            prefs_mtime,
+            pictures_dir,
+            next_session_id: 1,
+            active_session: None,
+            color_busy: Arc::new(AtomicBool::new(false)),
+            out: Arc::new(Mutex::new(std::io::stdout())),
+        })
+    }
+
+    fn emit_ui(&self, value: &Value) {
+        if let Ok(mut out) = self.out.lock() {
+            let _ = serde_json::to_writer(&mut *out, value);
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+        }
+    }
+
+    fn refresh_prefs(&mut self) {
+        let path = preferences_path();
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime != self.prefs_mtime {
+            self.prefs_mtime = mtime;
+            self.prefs = preferences();
+        }
+    }
+
+    fn ensure_monitors(&mut self) -> Result<&[MonitorSpec]> {
+        if self.monitors.is_empty() || self.monitors_dirty {
+            self.monitors = parse_monitors(&hypr_json("j/monitors")?)?;
+            self.monitors_dirty = false;
+        }
+        Ok(&self.monitors)
+    }
+
+    fn handle_window_capture(
+        &mut self,
+        stable_id: &str,
+        flash: Value,
+        reply: Option<UnixStream>,
+    ) {
+        self.refresh_prefs();
+        let cursor = self.prefs["cursor"] == true;
+        let captured = match self.capturer.capture_window(stable_id, cursor) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("Window capture failed: {err:#}");
+                if let Some(mut s) = reply {
+                    let _ = writeln!(s, "{}", json!({"ok": false, "error": format!("{err:#}")}));
+                }
+                return;
+            }
+        };
+        // Pixels are frozen in RAM: trigger the perimeter flash immediately!
+        self.emit_ui(&flash);
+
+        let generation = CLIPBOARD_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let pictures_dir = self.pictures_dir.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<PathBuf> {
+                let (fw, fh, rgb) = frame_window_raw(
+                    &captured.raw,
+                    captured.width,
+                    captured.height,
+                    captured.stride,
+                    captured.format,
+                    captured.y_invert,
+                )?;
+                let png = encode_png_fast(&rgb, fw, fh)?;
+                save_screenshot_daemon(png, &pictures_dir, generation)
+            })();
+            if let Some(mut s) = reply {
+                match result {
+                    Ok(path) => {
+                        let _ = writeln!(s, "{}", json!({"ok": true, "path": path}));
+                    }
+                    Err(err) => {
+                        let _ =
+                            writeln!(s, "{}", json!({"ok": false, "error": format!("{err:#}")}));
+                    }
+                }
+            } else if let Err(err) = result {
+                eprintln!("Window screenshot save failed: {err:#}");
+            }
+        });
+    }
+
+    fn handle_interactive_select(
+        &mut self,
+        mode: &str,
+        only_output: Option<&str>,
+        mut reply: Option<UnixStream>,
+    ) {
+        if mode == "record" && recording() {
+            self.emit_ui(&json!({"event": "recordingStopped"}));
+            std::thread::spawn(move || {
+                let _ = run(&["systemctl", "--user", "stop", RECORD]);
+            });
+            if let Some(mut s) = reply {
+                let _ = writeln!(s, "{}", json!({"ok": true}));
+            }
+            return;
+        }
+        if mode == "color" {
+            if self.color_busy.swap(true, Ordering::AcqRel) {
+                if let Some(mut s) = reply {
+                    let _ = writeln!(s, "{}", json!({"ok": true}));
+                }
+                return;
+            }
+            let result = (|| -> Result<()> {
+                let monitors = self.ensure_monitors()?.to_vec();
+                let dir = tempfile::Builder::new()
+                    .prefix("dotfiles-capture-")
+                    .tempdir_in(runtime()?)?;
+                let batch = self.capturer.capture_outputs(&monitors, dir.path(), false)?;
+                let outputs = outputs_to_json(&batch);
+                atomic_json(
+                    &dir.path().join("session.json"),
+                    &json!({"outputs": outputs}),
+                )?;
+                let busy = self.color_busy.clone();
+                std::thread::spawn(move || {
+                    let res = (|| -> Result<()> {
+                        run_capture_ui(dir.path(), "color-picker.qml", None)?;
+                        copy_picked_color(dir.path(), &outputs, true)
+                    })();
+                    busy.store(false, Ordering::Release);
+                    if let Some(mut s) = reply {
+                        match res {
+                            Ok(()) => {
+                                let _ = writeln!(s, "{}", json!({"ok": true}));
+                            }
+                            Err(err) => {
+                                let _ = writeln!(
+                                    s,
+                                    "{}",
+                                    json!({"ok": false, "error": format!("{err:#}")})
+                                );
+                            }
+                        }
+                    } else if let Err(err) = res {
+                        eprintln!("Color picker failed: {err:#}");
+                    }
+                });
+                Ok(())
+            })();
+            if let Err(err) = result {
+                self.color_busy.store(false, Ordering::Release);
+                eprintln!("Color capture failed: {err:#}");
+            }
+            return;
+        }
+
+        if self.active_session.is_some() {
+            if let Some(mut s) = reply {
+                let _ = writeln!(
+                    s,
+                    "{}",
+                    json!({"ok": false, "error": "Another capture selector is open"})
+                );
+            }
+            return;
+        }
+
+        let share = mode == "share";
+        let result = (|| -> Result<()> {
+            let all_monitors = self.ensure_monitors()?.to_vec();
+            let monitors: Vec<MonitorSpec> = match only_output {
+                Some(name) => all_monitors
+                    .into_iter()
+                    .filter(|m| m.name == name)
+                    .collect(),
+                None => all_monitors,
+            };
+            if monitors.is_empty() {
+                bail!("No active displays are available");
+            }
+            let dir = tempfile::Builder::new()
+                .prefix("dotfiles-capture-")
+                .tempdir_in(runtime()?)?;
+            let dir_path = dir.path().to_path_buf();
+            let batch = self
+                .capturer
+                .capture_outputs(&monitors, &dir_path, !share)?;
+            let outputs = outputs_to_json(&batch);
+            self.refresh_prefs();
+            let session_id = self.next_session_id;
+            self.next_session_id += 1;
+
+            let session_data = if share {
+                json!({
+                    "mode": "share",
+                    "outputs": outputs,
+                })
+            } else {
+                json!({
+                    "mode": mode,
+                    "outputs": outputs,
+                    "render": dir_path.join("render.bmp"),
+                    "selection": null,
+                    "preferences": self.prefs,
+                })
+            };
+            if mode == "record" {
+                fs::write(
+                    dir_path.join("session.json"),
+                    serde_json::to_vec(&session_data)?,
+                )?;
+            }
+            self.emit_ui(&json!({
+                "event": "open",
+                "sessionId": session_id,
+                "directory": dir_path,
+                "session": session_data,
+            }));
+            self.active_session = Some(ActiveSession {
+                id: session_id,
+                _dir: dir,
+                dir_path,
+                batch,
+                waiter: reply.take(),
+                share,
+            });
+            Ok(())
+        })();
+
+        if let Err(err) = result {
+            eprintln!("Capture open failed: {err:#}");
+            if let Some(mut s) = reply {
+                let _ = writeln!(s, "{}", json!({"ok": false, "error": format!("{err:#}")}));
+            }
+        }
+    }
+
+    fn handle_hypr_event(&mut self, line: &str) {
+        if let Some(payload) = line.strip_prefix("custom>>dotfiles-capture,") {
+            let mut parts = payload.split(',');
+            let mode = parts.next().unwrap_or("");
+            match mode {
+                "window" => {
+                    let stable_id = parts.next().unwrap_or("");
+                    if stable_id.is_empty() {
+                        return;
+                    }
+                    let x = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                    let y = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                    let w = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                    let h = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                    let radius = parts.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                    let flash = json!({
+                        "event": "flash",
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                        "radius": radius,
+                    });
+                    self.handle_window_capture(stable_id, flash, None);
+                }
+                "region" | "record" | "color" => {
+                    self.handle_interactive_select(mode, None, None);
+                }
+                _ => {}
+            }
+        } else if let Some(rest) = line
+            .strip_prefix("focusedmonv2>>")
+            .or_else(|| line.strip_prefix("focusedmon>>"))
+        {
+            if let Some(mon_name) = rest.split(',').next() {
+                for m in &mut self.monitors {
+                    m.focused = m.name == mon_name;
+                }
+            }
+        } else if line.starts_with("monitoradded")
+            || line.starts_with("monitorremoved")
+            || line.starts_with("configreloaded")
+        {
+            self.monitors_dirty = true;
+        }
+    }
+
+    fn handle_worker_client(&mut self, mut stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            let _ = writeln!(stream, "{}", json!({"ok": false, "error": "Invalid request"}));
+            return;
+        };
+        let _ = stream.set_read_timeout(None);
+        match s(&msg, "action") {
+            "select" => match s(&msg, "mode") {
+                "window" => match active_window_meta() {
+                    Ok((id, flash)) => self.handle_window_capture(&id, flash, Some(stream)),
+                    Err(err) => {
+                        let _ = writeln!(
+                            stream,
+                            "{}",
+                            json!({"ok": false, "error": format!("{err:#}")})
+                        );
+                    }
+                },
+                mode @ ("region" | "record" | "color") => {
+                    self.handle_interactive_select(mode, None, Some(stream));
+                }
+                _ => {
+                    let _ = writeln!(
+                        stream,
+                        "{}",
+                        json!({"ok": false, "error": "Invalid capture mode"})
+                    );
+                }
+            },
+            "share" => {
+                let output_name = s(&msg, "output").to_string();
+                self.handle_interactive_select("share", Some(&output_name), Some(stream));
+            }
+            _ => {
+                let _ = writeln!(
+                    stream,
+                    "{}",
+                    json!({"ok": false, "error": "Unknown worker action"})
+                );
+            }
+        }
+    }
+
+    fn handle_ui_command(&mut self, line: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        match s(&msg, "action") {
+            "preferences" => {
+                if msg["data"].is_object() {
+                    self.prefs = msg["data"].clone();
+                    let data = self.prefs.clone();
+                    let path = preferences_path();
+                    if atomic_json(&path, &data).is_ok() {
+                        self.prefs_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+                    }
+                }
+            }
+            "exportRegion" => {
+                let sid = msg["sessionId"].as_u64().unwrap_or(0);
+                let include_cursor = msg["includeCursor"] == true;
+                let sel = &msg["selection"];
+                let rect = LogicalRect {
+                    x: n(sel, "x"),
+                    y: n(sel, "y"),
+                    width: n(sel, "width"),
+                    height: n(sel, "height"),
+                };
+                let Some(active) = &self.active_session else {
+                    self.emit_ui(&json!({"event": "exportResult", "sessionId": sid, "ok": false, "error": "No active capture session"}));
+                    return;
+                };
+                if active.id != sid {
+                    return;
+                }
+                let outputs = active.batch.outputs.clone();
+                let cursor = active.batch.cursor.clone();
+                let pictures_dir = self.pictures_dir.clone();
+                let generation = CLIPBOARD_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+                let out = self.out.clone();
+                std::thread::spawn(move || {
+                    let res = (|| -> Result<PathBuf> {
+                        let (w, h, rgb) =
+                            crop_region_from_outputs(&outputs, cursor.as_ref(), rect, include_cursor)?;
+                        let png = encode_png_fast(&rgb, w, h)?;
+                        save_screenshot_daemon(png, &pictures_dir, generation)
+                    })();
+                    let reply = match res {
+                        Ok(path) => {
+                            json!({"event": "exportResult", "sessionId": sid, "ok": true, "path": path})
+                        }
+                        Err(err) => {
+                            json!({"event": "exportResult", "sessionId": sid, "ok": false, "error": format!("{err:#}")})
+                        }
+                    };
+                    if let Ok(mut out) = out.lock() {
+                        let _ = serde_json::to_writer(&mut *out, &reply);
+                        let _ = out.write_all(b"\n");
+                        let _ = out.flush();
+                    }
+                });
+            }
+            "exportRender" => {
+                let sid = msg["sessionId"].as_u64().unwrap_or(0);
+                let path = PathBuf::from(s(&msg, "path"));
+                let valid = self
+                    .active_session
+                    .as_ref()
+                    .is_some_and(|a| a.id == sid && path.parent() == Some(a.dir_path.as_path()));
+                if !valid {
+                    self.emit_ui(&json!({"event": "exportResult", "sessionId": sid, "ok": false, "error": "Invalid render path"}));
+                    return;
+                }
+                let pictures_dir = self.pictures_dir.clone();
+                let generation = CLIPBOARD_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+                let out = self.out.clone();
+                std::thread::spawn(move || {
+                    let res = (|| -> Result<PathBuf> {
+                        let png = load_render_as_png(&path)?;
+                        save_screenshot_daemon(png, &pictures_dir, generation)
+                    })();
+                    let reply = match res {
+                        Ok(path) => {
+                            json!({"event": "exportResult", "sessionId": sid, "ok": true, "path": path})
+                        }
+                        Err(err) => {
+                            json!({"event": "exportResult", "sessionId": sid, "ok": false, "error": format!("{err:#}")})
+                        }
+                    };
+                    if let Ok(mut out) = out.lock() {
+                        let _ = serde_json::to_writer(&mut *out, &reply);
+                        let _ = out.write_all(b"\n");
+                        let _ = out.flush();
+                    }
+                });
+            }
+            "sessionDone" => {
+                let sid = msg["sessionId"].as_u64().unwrap_or(0);
+                if self.active_session.as_ref().is_some_and(|a| a.id == sid)
+                    && let Some(mut active) = self.active_session.take()
+                    && let Some(mut waiter) = active.waiter.take()
+                {
+                    let mut reply = json!({"ok": msg["error"].is_null()});
+                    if active.share {
+                        reply["selection"] = msg["selection"].clone();
+                    }
+                    if let Some(err) = msg["error"].as_str() {
+                        reply["error"] = json!(err);
+                    }
+                    let _ = writeln!(waiter, "{reply}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_share_waiter_disconnected(&mut self) {
+        let disconnected = self.active_session.as_ref().is_some_and(|a| {
+            a.share
+                && a.waiter.as_ref().is_some_and(|w| {
+                    let mut pfd = libc::pollfd {
+                        fd: w.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+                    rc > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLIN)) != 0
+                })
+        });
+        if disconnected && let Some(active) = &self.active_session {
+            self.emit_ui(&json!({"event": "cancel", "sessionId": active.id}));
+        }
+    }
+}
+
+fn read_nonblocking_lines(fd: RawFd, buf: &mut Vec<u8>) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let mut eof = false;
+    loop {
+        let n = unsafe { libc::read(fd, tmp.as_mut_ptr() as *mut libc::c_void, tmp.len()) };
+        if n > 0 {
+            buf.extend_from_slice(&tmp[..n as usize]);
+        } else if n == 0 {
+            eof = true;
+            break;
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock
+                || err.kind() == std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+            eof = true;
+            break;
+        }
+    }
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let raw = buf.drain(..=pos).collect::<Vec<u8>>();
+        let trimmed = raw
+            .strip_suffix(b"\n")
+            .unwrap_or(&raw)
+            .strip_suffix(b"\r")
+            .unwrap_or(raw.strip_suffix(b"\n").unwrap_or(&raw));
+        if let Ok(line) = std::str::from_utf8(trimmed) {
+            lines.push(line.to_string());
+        }
+    }
+    (lines, eof)
+}
+
+fn set_nonblocking(fd: RawFd) -> Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn run_daemon() -> Result<()> {
+    let mut daemon = Daemon::new()?;
+    let sock_path = runtime()?.join(WORKER_SOCKET);
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path)?;
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+
+    let stdin_fd = std::io::stdin().as_raw_fd();
+    set_nonblocking(stdin_fd)?;
+
+    let mut socket2: Option<UnixStream> = hypr_socket_path(".socket2.sock")
+        .and_then(|p| Ok(UnixStream::connect(p)?))
+        .ok();
+    if let Some(ref s2) = socket2 {
+        let _ = s2.set_nonblocking(true);
+    }
+
+    let mut stdin_buf = Vec::new();
+    let mut s2_buf = Vec::new();
+    let mut last_s2_retry = Instant::now();
+
+    daemon.emit_ui(&json!({"event": "ready"}));
+
+    loop {
+        if socket2.is_none() && last_s2_retry.elapsed() >= Duration::from_secs(2) {
+            last_s2_retry = Instant::now();
+            if let Ok(s2) = hypr_socket_path(".socket2.sock").and_then(|p| Ok(UnixStream::connect(p)?)) {
+                let _ = s2.set_nonblocking(true);
+                socket2 = Some(s2);
+                daemon.monitors_dirty = true;
+            }
+        }
+
+        let wl_fd = daemon.capturer.poll_fd();
+        let mut fds = vec![
+            libc::pollfd {
+                fd: stdin_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wl_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let s2_slot = if let Some(ref s2) = socket2 {
+            fds.push(libc::pollfd {
+                fd: s2.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            Some(fds.len() - 1)
+        } else {
+            None
+        };
+        let waiter_slot = daemon
+            .active_session
+            .as_ref()
+            .filter(|a| a.share)
+            .and_then(|a| a.waiter.as_ref())
+            .map(|w| {
+                fds.push(libc::pollfd {
+                    fd: w.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                fds.len() - 1
+            });
+
+        let timeout = if socket2.is_none() { 1000 } else { -1 };
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err.into());
+        }
+
+        if (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+            let (lines, eof) = read_nonblocking_lines(stdin_fd, &mut stdin_buf);
+            for line in lines {
+                daemon.handle_ui_command(&line);
+            }
+            if eof {
+                break;
+            }
+        }
+
+        if (fds[1].revents & libc::POLLIN) != 0 {
+            daemon.capturer.dispatch_nonblocking()?;
+        }
+
+        if (fds[2].revents & libc::POLLIN) != 0 {
+            while let Ok((stream, _)) = listener.accept() {
+                daemon.handle_worker_client(stream);
+            }
+        }
+
+        if let Some(idx) = s2_slot
+            && (fds[idx].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
+        {
+            let s2_fd = socket2.as_ref().unwrap().as_raw_fd();
+            let (lines, eof) = read_nonblocking_lines(s2_fd, &mut s2_buf);
+            for line in lines {
+                daemon.handle_hypr_event(&line);
+            }
+            if eof {
+                socket2 = None;
+                s2_buf.clear();
+                last_s2_retry = Instant::now();
+            }
+        }
+
+        if let Some(idx) = waiter_slot
+            && fds[idx].revents != 0
+        {
+            daemon.check_share_waiter_disconnected();
+        }
+    }
+
+    let _ = fs::remove_file(&sock_path);
+    Ok(())
+}
+
 fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
     let name = arg(args, 1)?;
     let mut x = arg(args, 2)?.parse::<i64>()?;
@@ -681,8 +1584,6 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
     c.arg(format!("--unit={RECORD}")).args([
         "--property=PartOf=graphical-session.target",
         "--property=KillSignal=SIGINT",
-        // The worker finalizes the join after SIGINT; allow its bounded
-        // duration-based composition budget plus shutdown/probing headroom.
         "--property=TimeoutStopSec=4200",
         "--property=KillMode=mixed",
         "--property=SuccessExitStatus=SIGINT",
@@ -749,6 +1650,7 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
     println!("{}", target.display());
     Ok(())
 }
+
 fn record_worker(
     data: &Value,
     rect: &Value,
@@ -855,7 +1757,11 @@ fn record_worker(
     }
     outcome
 }
+
 pub fn main(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|s| s == "daemon") {
+        return run_daemon();
+    }
     if args.first().is_some_and(|s| s == "audio-input") {
         return emit(&AudioOptions::parse(&args[1..])?.resolve()?.description());
     }

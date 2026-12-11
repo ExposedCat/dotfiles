@@ -227,6 +227,7 @@ dependencies = [
  "libc",
  "libloading",
  "percent-encoding",
+ "png",
  "regex",
  "roxmltree",
  "rusqlite",
@@ -237,6 +238,9 @@ dependencies = [
  "unicode_names2",
  "url",
  "wait-timeout",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "wl-clipboard-rs",
 ]
 

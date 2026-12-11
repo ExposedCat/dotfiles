@@ -3,6 +3,7 @@ mod agents;
 mod automount;
 mod calculator;
 mod capture;
+mod capture_wayland;
 mod caret;
 mod clipboard;
 mod dates;

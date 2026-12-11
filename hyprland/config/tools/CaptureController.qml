@@ -14,6 +14,8 @@ Scope {
     property bool finishing: false
     property bool finishAfterSettings: false
     property bool warmed: false
+    property bool workerReady: false
+    property int workerSessionId: 0
     property string sessionDirectory: ""
     property var sessionClient: null
     property string failure: ""
@@ -48,6 +50,7 @@ Scope {
     property string savedPreferences: ""
     readonly property var desktopBounds: data.outputs.length ? Geometry.bounds(data.outputs) : ({x: 0, y: 0, width: 0, height: 0})
     readonly property bool selected: Geometry.valid(selection)
+    readonly property bool canFastExport: worker.running && workerSessionId > 0 && strokes.length === 0 && !draft
     property bool recording: false
     property bool exporting: false
     property var heldKeys: ({})
@@ -56,22 +59,35 @@ Scope {
     property string error: ""
     property var recordArguments: []
     property var recordSelection: ({ monitor: "", x: 0, y: 0, width: 0, height: 0 })
+    property var flashRect: ({ x: 0, y: 0, width: 0, height: 0, radius: 0 })
+    property int flashSequence: 0
     readonly property string helper: Quickshell.env("DOTFILES_DESKTOP_BINARY") || (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/hypr/bin/dotfiles-desktop"
     property string shellConfig: Quickshell.shellDir + "/../shell/shell.qml"
     readonly property string defaultShellConfig: Quickshell.shellDir + "/../shell/shell.qml"
     property bool handoffPending: false
+    property bool handoffDone: false
     property bool handoffValue: false
     property int handoffId: 0
     property int shellHandoffId: 0
     property var shellConnection: null
     readonly property bool handoffReady: !!shellConnection?.connected
 
+    function triggerFlash(x, y, width, height, radius) {
+        if (width <= 0 || height <= 0) return;
+        flashRect = { x: x, y: y, width: width, height: height, radius: radius || 0 };
+        flashSequence++;
+    }
+
+    function sendWorker(payload) {
+        if (!worker.running) return false;
+        worker.write(JSON.stringify(payload) + "\n");
+        return true;
+    }
+
     function connectShell() {
         const old = shellConnection;
         shellConnection = null;
         if (old) old.destroy();
-        // Recreate after connection failure: older Quickshell releases cannot
-        // reconnect the same Socket after ServerNotFoundError.
         shellConnection = shellConnectionFactory.createObject(root);
     }
 
@@ -79,6 +95,7 @@ Scope {
         handoffValue = active;
         handoffId++;
         handoffPending = true;
+        handoffDone = false;
         if (shellConfig !== defaultShellConfig || shellHandoff.running) { legacyHandoff(); return; }
         if (handoffReady) { handoffTimeout.restart(); sendHandoff(); }
         else { legacyHandoff(); connectShell(); }
@@ -98,54 +115,62 @@ Scope {
     }
     function handoffComplete() {
         handoffPending = false;
+        handoffDone = true;
         handoffTimeout.stop();
-        if (opening) {
-            if (!snapshotsReady) { failSession("Displays changed while opening the selector"); return; }
-            active = true;
-            opening = false;
-        } else if (finishing) finishSession();
+        if (opening) updateSelection();
+        else if (finishing) finishSession();
     }
 
     function updateSelection() {
         if (opening) {
             if (snapshotFailed) failSession("Could not load a monitor snapshot");
-            else if (snapshotsReady && !handoffPending && !shellHandoff.running) handoff(true);
+            else if (snapshotsReady && handoffDone) {
+                active = true;
+                opening = false;
+            }
         } else if (active && !recording && !snapshotsReady) {
             failSession("A captured display is no longer available at its original size");
         }
     }
 
-    function openSession(directory, client = null) {
+    function openSessionData(directory, next, sessionId = 0, client = null) {
         if (active || opening || finishing || handoffPending || shellHandoff.running || exporter.running || recorder.running || !directory) return false;
+        if (!next || !next.outputs || !next.outputs.length) return false;
+        sessionDirectory = directory;
+        workerSessionId = sessionId;
+        failure = ""; error = ""; recording = false; exporting = false; firstFrames = ({});
+        heldKeys = ({}); closePending = false; recordPending = false;
+        preferences = next.preferences || preferences;
+        includeCursor = next.mode !== "share" && !!preferences.cursor;
+        recordSpeakers = !!preferences.recordSpeakers;
+        recordMic = !!preferences.recordMic;
+        recordFps = recordingRates.includes(preferences.recordFps) ? preferences.recordFps : 60;
+        recordQuality = recordingQualities.includes(preferences.recordQuality) ? preferences.recordQuality : "medium";
+        const saved = next.mode === "share" ? null : next.selection || preferences[next.mode];
+        let rect = saved;
+        if (saved && saved.monitor) {
+            const output = next.outputs.find(o => o.name === saved.monitor);
+            rect = output ? {x: output.x + saved.x, y: output.y + saved.y, width: saved.width, height: saved.height} : null;
+        }
+        selection = Geometry.restore(rect, next.outputs);
+        shareSelection = null;
+        strokes = []; draft = null; dragging = false; tool = "";
+        current = (next.outputs.find(o => o.focused) || next.outputs[0]).name;
+        data = next;
+        sessionClient = client;
+        opening = true;
+        handoff(true);
+        Qt.callLater(updateSelection);
+        return true;
+    }
+
+    function openSession(directory, client = null) {
+        if (!directory) return false;
         sessionDirectory = directory;
         try {
             sessionFile.reload();
             const next = JSON.parse(sessionFile.text());
-            if (!next.outputs || !next.outputs.length) return false;
-            failure = ""; error = ""; recording = false; exporting = false; firstFrames = ({});
-            heldKeys = ({}); closePending = false; recordPending = false;
-            preferences = next.preferences || preferences;
-            includeCursor = next.mode !== "share" && !!preferences.cursor;
-            recordSpeakers = !!preferences.recordSpeakers;
-            recordMic = !!preferences.recordMic;
-            recordFps = recordingRates.includes(preferences.recordFps) ? preferences.recordFps : 60;
-            recordQuality = recordingQualities.includes(preferences.recordQuality) ? preferences.recordQuality : "medium";
-            const saved = next.mode === "share" ? null : next.selection || preferences[next.mode];
-            let rect = saved;
-            if (saved && saved.monitor) {
-                const output = next.outputs.find(o => o.name === saved.monitor);
-                rect = output ? {x: output.x + saved.x, y: output.y + saved.y, width: saved.width, height: saved.height} : null;
-            }
-            selection = Geometry.restore(rect, next.outputs);
-            shareSelection = null;
-            strokes = []; draft = null; dragging = false; tool = "";
-            current = (next.outputs.find(o => o.focused) || next.outputs[0]).name;
-            data = next;
-            sessionClient = client;
-            // Prepare monitor images before asking the shell to give up focus.
-            opening = true;
-            Qt.callLater(updateSelection);
-            return true;
+            return openSessionData(directory, next, 0, client);
         } catch (error) { console.warn("Could not open capture session:", error); return false }
     }
     function remember() {
@@ -165,7 +190,13 @@ Scope {
     }
     function savePreferences() {
         const value = JSON.stringify(preferences);
-        if (settingsWriter.running || value === savedPreferences) return;
+        if (value === savedPreferences) return;
+        if (worker.running) {
+            savedPreferences = value;
+            sendWorker({action: "preferences", data: preferences});
+            return;
+        }
+        if (settingsWriter.running) return;
         savedPreferences = value;
         settingsWriter.command = [helper, "capture", "preferences", value];
         settingsWriter.running = true;
@@ -186,8 +217,6 @@ Scope {
     }
     function closeSession(force = false) {
         if (finishing) return;
-        // Keep the exclusive surface until the initiating keys (and modifiers)
-        // release, with a deadline in case focus changes swallow a release.
         if (!force && (Object.keys(heldKeys).length || dragging)) { closePending = true; return }
         closePending = false; recordPending = false;
         heldKeys = ({}); dragging = false;
@@ -205,10 +234,21 @@ Scope {
         if (settingsWriter.running) { finishAfterSettings = true; return; }
         finishAfterSettings = false;
         finishing = false;
-        const result = {done: true, completedAt: Date.now(), session: sessionDirectory};
-        if (sharing) result.selection = shareSelection;
-        if (failure) result.error = failure;
-        resultFile.setText(JSON.stringify(result));
+        const sid = workerSessionId;
+        workerSessionId = 0;
+        if (sid > 0 && worker.running) {
+            sendWorker({
+                action: "sessionDone",
+                sessionId: sid,
+                selection: sharing ? shareSelection : null,
+                error: failure || null
+            });
+        } else if (sessionDirectory) {
+            const result = {done: true, completedAt: Date.now(), session: sessionDirectory};
+            if (sharing) result.selection = shareSelection;
+            if (failure) result.error = failure;
+            resultFile.setText(JSON.stringify(result));
+        }
         if (!persistent) { Qt.quit(); return }
         data = {outputs: [], mode: "region", selection: null};
     }
@@ -217,10 +257,7 @@ Scope {
     function keyPressed(key, modifiers, repeat, scanCode = 0) {
         if (repeat) return;
         const next = Object.assign({}, heldKeys);
-        // A layout/group switch can change the symbol before key release.
-        // Keep the physical identity so it cannot leave the selector stuck.
         next[keyIdentity(key, scanCode)] = logicalKey(key);
-        // Modifiers may already be held when the screenshot overlay opens.
         for (const [flag, code] of [[Qt.ControlModifier, Qt.Key_Control], [Qt.ShiftModifier, Qt.Key_Shift],
                                    [Qt.AltModifier, Qt.Key_Alt], [Qt.MetaModifier, Qt.Key_Meta],
                                    [Qt.GroupSwitchModifier, Qt.Key_AltGr]])
@@ -231,7 +268,6 @@ Scope {
         if (repeat) return;
         const next = Object.assign({}, heldKeys);
         delete next[keyIdentity(key, scanCode)];
-        // Also release a modifier inferred from the first event's flags.
         delete next[keyIdentity(key, 0)];
         heldKeys = next;
         if (closePending || recordPending) Qt.callLater(finishInput);
@@ -261,24 +297,88 @@ Scope {
         else startRecording();
     }
     function startRecording() { recordPending = false; heldKeys = ({}); recording = true; handoff(false); recordDelay.start(); }
+
+    function exportRegion() {
+        if (exporting) return;
+        exporting = true;
+        error = "";
+        remember();
+        if (!sendWorker({
+            action: "exportRegion",
+            sessionId: workerSessionId,
+            selection: selection,
+            includeCursor: includeCursor
+        })) {
+            failSession("Capture worker is unavailable");
+        }
+    }
+
     function exportImage(item, scale) {
         if (exporting) return;
         exporting = true;
         error = "";
         remember();
-        // grabToImage's target size is multiplied by the source window's DPR.
-        // Request the desired composite pixel size once, on any hosting output.
         const pixelRatio = item.Screen.devicePixelRatio || 1;
         const directory = sessionDirectory;
+        const sid = workerSessionId;
         const started = item.grabToImage(result => {
             if (!active || !exporting || directory !== sessionDirectory) return;
             if (!result.saveToFile(data.render)) {
                 failSession("Could not render the selected image");
                 return;
             }
-            exporter.running = true;
+            if (sid > 0 && worker.running) {
+                sendWorker({action: "exportRender", sessionId: sid, path: data.render});
+            } else {
+                exporter.running = true;
+            }
         }, Qt.size(Math.max(1, Math.round(item.width * scale / pixelRatio)), Math.max(1, Math.round(item.height * scale / pixelRatio))));
         if (!started) failSession("Could not start rendering the selected image");
+    }
+
+    Process {
+        id: worker
+        command: [root.helper, "capture", "daemon"]
+        running: root.persistent
+        stdinEnabled: true
+        stdout: SplitParser {
+            onRead: line => {
+                try {
+                    const msg = JSON.parse(line);
+                    if (msg.event === "ready") {
+                        root.workerReady = true;
+                    } else if (msg.event === "flash") {
+                        root.triggerFlash(msg.x, msg.y, msg.width, msg.height, msg.radius);
+                    } else if (msg.event === "open") {
+                        const accepted = root.openSessionData(msg.directory, msg.session, msg.sessionId || 0, null);
+                        if (!accepted && msg.sessionId) {
+                            root.sendWorker({action: "sessionDone", sessionId: msg.sessionId, selection: null, error: "The capture UI is already busy"});
+                        }
+                    } else if (msg.event === "exportResult") {
+                        if (!root.active || !root.exporting || msg.sessionId !== root.workerSessionId) return;
+                        root.exporting = false;
+                        if (msg.ok) root.closeSession();
+                        else root.failSession(msg.error || "Could not save or copy the image");
+                    } else if (msg.event === "cancel") {
+                        if (msg.sessionId === root.workerSessionId && (root.active || root.opening) && !root.recording)
+                            root.cancelSelection(true);
+                    } else if (msg.event === "recordingStopped") {
+                        if (root.recording) { root.active = false; root.recording = false; }
+                    }
+                } catch (err) {
+                    console.warn("Capture worker message error:", err);
+                }
+            }
+        }
+        onExited: (code, status) => {
+            root.workerReady = false;
+            if (root.persistent) workerRestart.restart();
+        }
+    }
+    Timer {
+        id: workerRestart
+        interval: 500
+        onTriggered: { if (root.persistent && !worker.running) worker.running = true; }
     }
 
     Process {
@@ -292,9 +392,11 @@ Scope {
 
     FileView {
         id: sessionFile
-        path: root.sessionDirectory ? root.sessionDirectory + "/session.json" : ""
+        path: root.sessionDirectory && root.workerSessionId === 0 ? root.sessionDirectory + "/session.json" : ""
+        preload: false
         blockLoading: true
         blockAllReads: true
+        printErrors: false
     }
     FileView { id: resultFile; path: root.sessionDirectory ? root.sessionDirectory + "/result.json" : ""; preload: false; blockWrites: true; atomicWrites: true; printErrors: false }
     Component.onCompleted: {
@@ -304,17 +406,23 @@ Scope {
     IpcHandler {
         target: "capture"
         function open(directory: string): bool { return root.openSession(directory) }
+        function flash(x: real, y: real, width: real, height: real, radius: int): void { root.triggerFlash(x, y, width, height, radius) }
         function cancel(): void { if ((root.active || root.opening) && !root.recording) root.cancelSelection(true) }
         function cancelSession(directory: string): void {
             if (directory === root.sessionDirectory && (root.active || root.opening) && !root.recording)
                 root.cancelSelection(true);
         }
         function recordingStopped(): void { if (root.recording) { root.active = false; root.recording = false; } }
-        function status(): string { return JSON.stringify({active: root.active || root.opening || root.finishing || recorder.running, ready: !root.persistent || root.warmed, fastHandoff: root.handoffReady, outputs: root.data.outputs.length, frames: root.firstFrames}) }
+        function status(): string { return JSON.stringify({active: root.active || root.opening || root.finishing || recorder.running, ready: !root.persistent || (root.warmed && root.workerReady), fastHandoff: root.handoffReady, outputs: root.data.outputs.length, frames: root.firstFrames}) }
     }
     CaptureEndpoint {
         endpoint: root.persistent ? "dotfiles-capture.sock" : ""
         onRequest: (message, client) => {
+            if (message.action === "flash") {
+                root.triggerFlash(message.x, message.y, message.width, message.height, message.radius || 0);
+                reply(client, {accepted: true});
+                return;
+            }
             if (message.action !== "open" || typeof message.directory !== "string") return;
             const accepted = root.openSession(message.directory, message.keepAlive ? client : null);
             reply(client, {accepted: accepted, pid: Quickshell.processId});
@@ -350,7 +458,6 @@ Scope {
     Timer { id: handoffTimeout; interval: 200; onTriggered: root.legacyHandoff() }
     Process {
         id: shellHandoff
-        // Standalone captures also work when the desktop shell is absent.
         onExited: {
             if (root.shellHandoffId === root.handoffId) root.handoffComplete();
             else if (root.handoffPending) root.legacyHandoff();
@@ -370,9 +477,6 @@ Scope {
             else root.failSession("Timed out waiting for the recording shortcut to release");
         }
     }
-    // Initialize the scene graph once at login, rather than on the first Print.
-    // The single transparent pixel has no input region or keyboard focus and
-    // is unmapped after its first frame. No selection surface remains visible.
     PanelWindow {
         id: warmup
         visible: root.persistent && !root.warmed && !root.active && Quickshell.screens.length > 0
@@ -418,15 +522,13 @@ Scope {
     }
     Variants {
         id: surfaces
-        // Build the controls once per connected screen, including while idle.
-        // Replacing session output objects used to rebuild every surface on Print.
         model: Quickshell.screens
         delegate: CaptureSurface {
             required property var modelData
             controller: root
             screen: modelData
             display: root.data.outputs.find(o => o.name === modelData.name)
-                || ({name: modelData.name, x: 0, y: 0, width: 0, height: 0, scale: 1, plain: "", cursor: ""})
+                || ({name: modelData.name, x: 0, y: 0, width: 0, height: 0, scale: 1, plain: "", cursor: "", cursorSprite: null})
         }
     }
     Variants {

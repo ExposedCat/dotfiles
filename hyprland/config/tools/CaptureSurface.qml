@@ -11,8 +11,12 @@ PanelWindow {
     required property var controller
     required property var display
     readonly property bool targeted: display.width > 0 && display.height > 0
-    readonly property bool snapshotFailed: targeted && (snapshot.status === Image.Error || cursorSnapshot.status === Image.Error)
-    readonly property bool snapshotReady: targeted && snapshot.status === Image.Ready && (!display.cursor || cursorSnapshot.status === Image.Ready)
+    readonly property bool snapshotFailed: targeted && (snapshot.status === Image.Error
+        || (!!display.cursor && cursorSnapshot.status === Image.Error)
+        || (!!display.cursorSprite && cursorOverlay.status === Image.Error))
+    readonly property bool snapshotReady: targeted && snapshot.status === Image.Ready
+        && (!display.cursor || cursorSnapshot.status === Image.Ready)
+        && (!display.cursorSprite || cursorOverlay.status === Image.Ready)
         && !!screen && screen.x === display.x && screen.y === display.y
         && Math.abs(width - display.width) < 1 && Math.abs(height - display.height) < 1
     readonly property bool showing: targeted && controller.active && !controller.recording && controller.snapshotsReady
@@ -64,6 +68,7 @@ PanelWindow {
         if (textInput.visible) { textInput.commit(); return; }
         if (sharing) controller.shareRegion();
         else if (video) controller.beginRecording();
+        else if (controller.canFastExport) controller.exportRegion();
         else {
             const outputs = controller.data.outputs.filter(o => Geometry.valid(Geometry.intersect(controller.selection, o)));
             controller.exportImage(selectionContent, Math.max(...outputs.map(o => o.scale)));
@@ -94,6 +99,10 @@ PanelWindow {
         Image { visible: !button.label; anchors.centerIn: parent; width: button.iconSize; height: width; sourceSize: Qt.size(width, height); source: button.icon ? Qt.resolvedUrl("icons/" + button.icon + ".svg") : "" }
         Text { visible: !!button.label; anchors.centerIn: parent; text: button.label; color: "#f4e9e2"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
         MouseArea { anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: button.clicked() }
+    }
+    CaptureFlash {
+        controller: window.controller
+        screen: window.screen
     }
     Item {
         id: scene
@@ -137,14 +146,23 @@ PanelWindow {
                     controller.noteFrame(display.name);
             }
         }
-        // Preload both variants so toggling the cursor keeps the background in place.
-        Image { id: snapshot; anchors.fill: parent; source: display.plain; visible: !controller.includeCursor; fillMode: Image.Stretch }
-        Image { id: cursorSnapshot; anchors.fill: parent; source: display.cursor || ""; visible: controller.includeCursor; fillMode: Image.Stretch }
+        Image { id: snapshot; anchors.fill: parent; source: display.plain; asynchronous: true; visible: !controller.includeCursor || !display.cursor; fillMode: Image.Stretch }
+        Image { id: cursorSnapshot; anchors.fill: parent; source: display.cursor || ""; asynchronous: true; visible: controller.includeCursor && !!display.cursor; fillMode: Image.Stretch }
+        Image {
+            id: cursorOverlay
+            visible: controller.includeCursor && !!display.cursorSprite
+            source: display.cursorSprite ? display.cursorSprite.url : ""
+            x: display.cursorSprite ? display.cursorSprite.x : 0
+            y: display.cursorSprite ? display.cursorSprite.y : 0
+            width: display.cursorSprite ? display.cursorSprite.width : 0
+            height: display.cursorSprite ? display.cursorSprite.height : 0
+            smooth: false
+        }
         CaptureContent {
             id: selectionContent
             controller: window.controller
             x: controller.selection.x - display.x; y: controller.selection.y - display.y
-            visible: window.selected
+            visible: window.selected && (controller.strokes.length > 0 || controller.draft !== null || !controller.canFastExport)
         }
         Rectangle { width: scene.width; height: window.intersects ? window.localSelection.y : scene.height; color: "#99000000" }
         Rectangle { visible: window.intersects; x: 0; y: window.localSelection.y; width: window.localSelection.x; height: window.localSelection.height; color: "#99000000" }

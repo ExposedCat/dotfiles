@@ -3,7 +3,6 @@ local programs = require("modules.programs")
 local terminal = programs.terminal
 local fileManager = programs.fileManager
 local helper = programs.helper
-local capture = programs.capture
 local workspaces = require("modules.workspaces")
 local pill = require("modules.pill")
 
@@ -43,10 +42,33 @@ hl.bind(mainMod .. " + R", function() pill.open("launcher") end)
 hl.bind(mainMod .. " + space", function() pill.open("launcher") end)
 hl.bind(mainMod .. " + L", hl.dsp.exec_cmd(helper .. " lock"))
 hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd(helper .. " clipboard"))
-hl.bind(mainMod .. " + 0", hl.dsp.exec_cmd(capture .. " select color"))
-hl.bind("Print", hl.dsp.exec_cmd(capture .. " select region"))
-hl.bind("ALT + Print", hl.dsp.exec_cmd(capture .. " select window"))
-hl.bind("CTRL + SHIFT + ALT + R", hl.dsp.exec_cmd(capture .. " select record"))
+hl.bind(mainMod .. " + 0", function()
+    hl.dispatch(hl.dsp.event("dotfiles-capture,color"))
+end)
+hl.bind("Print", function()
+    hl.dispatch(hl.dsp.event("dotfiles-capture,region"))
+end)
+hl.bind("ALT + Print", function()
+    local window = hl.get_active_window()
+    if not window or not window.mapped or not window.stable_id or window.stable_id == "" then
+        return
+    end
+    local at = window.at
+    local size = window.size
+    local radius = (window.floating and (window.fullscreen or 0) == 0) and 10 or 0
+    hl.dispatch(hl.dsp.event(string.format(
+        "dotfiles-capture,window,%s,%d,%d,%d,%d,%d",
+        window.stable_id,
+        math.floor(at.x),
+        math.floor(at.y),
+        math.floor(size.x),
+        math.floor(size.y),
+        radius
+    )))
+end)
+hl.bind("CTRL + SHIFT + ALT + R", function()
+    hl.dispatch(hl.dsp.event("dotfiles-capture,record"))
+end)
 hl.bind(mainMod .. " + P", hl.dsp.window.pseudo())
 hl.bind(mainMod .. " + J", hl.dsp.layout("togglesplit"))    -- dwindle only
 
