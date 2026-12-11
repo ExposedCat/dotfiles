@@ -192,7 +192,6 @@ ShellRoot {
             radius: palette.screenCornerRadius
         }
     }
-    FrozenGameShade { id: frozenGameShade; shell: root }
     Bar { id: bar; screen: root.mainScreen; shell: root; theme: palette }
     PillTheme { id: overlayColors }
     ClipboardPopup { id: clipboardPopup; shell: root; theme: bar.pillTheme }

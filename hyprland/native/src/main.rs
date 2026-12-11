@@ -8,7 +8,6 @@ mod caret;
 mod clipboard;
 mod dates;
 mod desktop;
-mod frozen_games;
 mod icons;
 mod launcher;
 mod maintenance;

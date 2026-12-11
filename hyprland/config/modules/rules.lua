@@ -21,18 +21,21 @@ hl.layer_rule({
     match = { namespace = "^dotfiles-screen-corners$" },
     no_anim = true,
 })
-hl.layer_rule({
-    name = "frozen-game-blur",
-    match = { namespace = "^dotfiles-frozen-game$" },
-    blur = true,
-    ignore_alpha = 0.01,
-})
 
 -- Capture tools must appear immediately, with no layer fade.
 hl.layer_rule({
     name = "instant-capture-overlays",
     match = { namespace = "^dotfiles-(capture(-warmup)?|record-shade|color-picker)$" },
     no_anim = true,
+})
+
+-- Keep compositor blur opt-in for shell layers and portal dialogs. Ordinary
+-- windows with transparent CSD or drop-shadow gutters should not blur behind
+-- their bounding box.
+hl.window_rule({
+    name = "no-window-blur",
+    match = { class = "negative:^org\\.quickshell$" },
+    no_blur = true,
 })
 
 -- Match the pill's glass blur, excluding the clear area around each banner.
@@ -151,6 +154,21 @@ hl.window_rule({
 })
 hl.on("window.open", applyTelegramMiniAppState)
 for _, window in ipairs(hl.get_windows()) do applyTelegramMiniAppState(window) end
+
+-- Telegram's PiP window locks its Wayland buffer to the video's aspect ratio
+-- inside PipPanel::handleWaylandResize, while Hyprland ignores xdg_surface
+-- geometry shrinks. Lock resize proportions on the compositor side so dragging
+-- an edge or corner never leaves a dead empty region below or beside the video.
+hl.window_rule({
+    name = "telegram-pip",
+    match = {
+        class = telegramClass,
+        title = "^TelegramDesktop$",
+        float = true,
+    },
+    keep_aspect_ratio = true,
+    rounding = 0,
+})
 
 hl.window_rule({
     -- Fix some dragging issues with XWayland
