@@ -12,11 +12,9 @@ PanelWindow {
     required property var display
     readonly property bool targeted: display.width > 0 && display.height > 0
     readonly property bool snapshotFailed: targeted && (snapshot.status === Image.Error
-        || (!!display.cursor && cursorSnapshot.status === Image.Error)
-        || (!!display.cursorSprite && cursorOverlay.status === Image.Error))
+        || (!!display.cursor && cursorSnapshot.status === Image.Error))
     readonly property bool snapshotReady: targeted && snapshot.status === Image.Ready
         && (!display.cursor || cursorSnapshot.status === Image.Ready)
-        && (!display.cursorSprite || cursorOverlay.status === Image.Ready)
         && !!screen && screen.x === display.x && screen.y === display.y
         && Math.abs(width - display.width) < 1 && Math.abs(height - display.height) < 1
     readonly property bool showing: targeted && controller.active && !controller.recording && controller.snapshotsReady
@@ -148,16 +146,6 @@ PanelWindow {
         }
         Image { id: snapshot; anchors.fill: parent; source: display.plain; asynchronous: true; visible: !controller.includeCursor || !display.cursor; fillMode: Image.Stretch }
         Image { id: cursorSnapshot; anchors.fill: parent; source: display.cursor || ""; asynchronous: true; visible: controller.includeCursor && !!display.cursor; fillMode: Image.Stretch }
-        Image {
-            id: cursorOverlay
-            visible: controller.includeCursor && !!display.cursorSprite
-            source: display.cursorSprite ? display.cursorSprite.url : ""
-            x: display.cursorSprite ? display.cursorSprite.x : 0
-            y: display.cursorSprite ? display.cursorSprite.y : 0
-            width: display.cursorSprite ? display.cursorSprite.width : 0
-            height: display.cursorSprite ? display.cursorSprite.height : 0
-            smooth: false
-        }
         CaptureContent {
             id: selectionContent
             controller: window.controller

@@ -1,5 +1,5 @@
 use crate::capture_wayland::{
-    LogicalRect, MonitorSpec, OutputBatch, WaylandCapturer, crop_region_from_outputs,
+    CapturedOutput, LogicalRect, MonitorSpec, WaylandCapturer, crop_region_from_outputs,
     encode_png_fast, frame_window_raw, sample_bmp_pixel,
 };
 use crate::recording_audio::Options as AudioOptions;
@@ -265,9 +265,13 @@ fn parse_monitors(monitors: &Value) -> Result<Vec<MonitorSpec>> {
     Ok(specs)
 }
 
-fn outputs_to_json(batch: &OutputBatch) -> Value {
-    let rows: Vec<Value> = batch
-        .outputs
+fn cursor_position() -> Option<(f64, f64)> {
+    let pos = hypr_json("j/cursorpos").ok()?;
+    Some((pos["x"].as_f64()?, pos["y"].as_f64()?))
+}
+
+fn outputs_to_json(captured: &[CapturedOutput]) -> Value {
+    let rows: Vec<Value> = captured
         .iter()
         .map(|o| {
             let mut obj = json!({
@@ -282,18 +286,6 @@ fn outputs_to_json(batch: &OutputBatch) -> Value {
             });
             if let Some(cursor_path) = &o.cursor_path {
                 obj["cursor"] = json!(url::Url::from_file_path(cursor_path).unwrap().as_str());
-            }
-            if let Some(cur) = &batch.cursor
-                && cur.output_name == o.monitor.name
-            {
-                let scale = o.monitor.scale;
-                obj["cursorSprite"] = json!({
-                    "url": url::Url::from_file_path(&cur.path).unwrap().as_str(),
-                    "x": cur.pixel_x as f64 / scale,
-                    "y": cur.pixel_y as f64 / scale,
-                    "width": cur.width as f64 / scale,
-                    "height": cur.height as f64 / scale,
-                });
             }
             obj
         })
@@ -575,8 +567,9 @@ fn select(mode: &str) -> Result<()> {
         bail!("No active displays are available");
     }
     let mut capturer = WaylandCapturer::connect(false)?;
-    let batch = capturer.capture_outputs(&monitors, dir.path(), !picker)?;
-    let outputs = outputs_to_json(&batch);
+    let cursor_pos = (!picker).then(cursor_position).flatten();
+    let captured = capturer.capture_outputs(&monitors, dir.path(), !picker, cursor_pos)?;
+    let outputs = outputs_to_json(&captured);
     if picker {
         atomic_json(
             &dir.path().join("session.json"),
@@ -732,8 +725,8 @@ pub fn select_share_region(
         .prefix("dotfiles-capture-")
         .tempdir_in(runtime()?)?;
     let mut capturer = WaylandCapturer::connect(false)?;
-    let batch = capturer.capture_outputs(&specs, dir.path(), false)?;
-    let outputs = outputs_to_json(&batch);
+    let captured = capturer.capture_outputs(&specs, dir.path(), false, None)?;
+    let outputs = outputs_to_json(&captured);
     if stop.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -877,7 +870,7 @@ struct ActiveSession {
     id: u64,
     _dir: tempfile::TempDir,
     dir_path: PathBuf,
-    batch: OutputBatch,
+    outputs: Vec<CapturedOutput>,
     waiter: Option<UnixStream>,
     share: bool,
 }
@@ -1024,8 +1017,10 @@ impl Daemon {
                 let dir = tempfile::Builder::new()
                     .prefix("dotfiles-capture-")
                     .tempdir_in(runtime()?)?;
-                let batch = self.capturer.capture_outputs(&monitors, dir.path(), false)?;
-                let outputs = outputs_to_json(&batch);
+                let captured = self
+                    .capturer
+                    .capture_outputs(&monitors, dir.path(), false, None)?;
+                let outputs = outputs_to_json(&captured);
                 atomic_json(
                     &dir.path().join("session.json"),
                     &json!({"outputs": outputs}),
@@ -1091,10 +1086,11 @@ impl Daemon {
                 .prefix("dotfiles-capture-")
                 .tempdir_in(runtime()?)?;
             let dir_path = dir.path().to_path_buf();
-            let batch = self
+            let cursor_pos = (!share).then(cursor_position).flatten();
+            let captured = self
                 .capturer
-                .capture_outputs(&monitors, &dir_path, !share)?;
-            let outputs = outputs_to_json(&batch);
+                .capture_outputs(&monitors, &dir_path, !share, cursor_pos)?;
+            let outputs = outputs_to_json(&captured);
             self.refresh_prefs();
             let session_id = self.next_session_id;
             self.next_session_id += 1;
@@ -1129,7 +1125,7 @@ impl Daemon {
                 id: session_id,
                 _dir: dir,
                 dir_path,
-                batch,
+                outputs: captured,
                 waiter: reply.take(),
                 share,
             });
@@ -1272,15 +1268,14 @@ impl Daemon {
                 if active.id != sid {
                     return;
                 }
-                let outputs = active.batch.outputs.clone();
-                let cursor = active.batch.cursor.clone();
+                let outputs = active.outputs.clone();
                 let pictures_dir = self.pictures_dir.clone();
                 let generation = CLIPBOARD_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
                 let out = self.out.clone();
                 std::thread::spawn(move || {
                     let res = (|| -> Result<PathBuf> {
                         let (w, h, rgb) =
-                            crop_region_from_outputs(&outputs, cursor.as_ref(), rect, include_cursor)?;
+                            crop_region_from_outputs(&outputs, rect, include_cursor)?;
                         let png = encode_png_fast(&rgb, w, h)?;
                         save_screenshot_daemon(png, &pictures_dir, generation)
                     })();

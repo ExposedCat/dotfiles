@@ -49,15 +49,6 @@ Item {
                         source: root.controller.includeCursor && modelData.cursor ? modelData.cursor : modelData.plain
                         fillMode: Image.Stretch
                     }
-                    Image {
-                        visible: root.controller.includeCursor && !!modelData.cursorSprite
-                        source: modelData.cursorSprite ? modelData.cursorSprite.url : ""
-                        x: modelData.cursorSprite ? modelData.cursorSprite.x : 0
-                        y: modelData.cursorSprite ? modelData.cursorSprite.y : 0
-                        width: modelData.cursorSprite ? modelData.cursorSprite.width : 0
-                        height: modelData.cursorSprite ? modelData.cursorSprite.height : 0
-                        smooth: false
-                    }
                 }
             }
         }

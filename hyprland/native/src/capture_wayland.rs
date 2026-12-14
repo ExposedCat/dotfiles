@@ -14,7 +14,7 @@ use std::{
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
-    protocol::{wl_buffer, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool},
+    protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
 };
 use wayland_protocols::ext::{
     foreign_toplevel_list::v1::client::{
@@ -25,8 +25,8 @@ use wayland_protocols::ext::{
         ext_output_image_capture_source_manager_v1,
     },
     image_copy_capture::v1::client::{
-        ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
-        ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
+        ext_image_copy_capture_frame_v1, ext_image_copy_capture_manager_v1,
+        ext_image_copy_capture_session_v1,
     },
 };
 use wayland_protocols_wlr::screencopy::v1::client::{
@@ -110,18 +110,6 @@ impl PixelFormat {
                     (((v >> 10) & 0x3ff) >> 2) as u8,
                     (((v >> 20) & 0x3ff) >> 2) as u8,
                 ]
-            }
-        }
-    }
-
-    #[inline(always)]
-    pub fn read_rgba(self, px: &[u8]) -> [u8; 4] {
-        match self {
-            Self::Bgra => [px[2], px[1], px[0], px[3]],
-            Self::Rgba => [px[0], px[1], px[2], px[3]],
-            _ => {
-                let [r, g, b] = self.read_rgb(px);
-                [r, g, b, 255]
             }
         }
     }
@@ -337,26 +325,10 @@ pub struct MonitorSpec {
 }
 
 #[derive(Clone, Debug)]
-pub struct CursorSprite {
-    pub output_name: String,
-    pub path: PathBuf,
-    pub pixel_x: i32,
-    pub pixel_y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-#[derive(Clone, Debug)]
 pub struct CapturedOutput {
     pub monitor: MonitorSpec,
     pub plain_path: PathBuf,
     pub cursor_path: Option<PathBuf>,
-}
-
-pub struct OutputBatch {
-    pub outputs: Vec<CapturedOutput>,
-    pub cursor: Option<CursorSprite>,
 }
 
 pub struct WindowCapture {
@@ -405,26 +377,8 @@ struct ExtSessionState {
 }
 
 #[derive(Default)]
-struct CursorSessionState {
-    output_name: String,
-    entered: bool,
-    pos_x: i32,
-    pos_y: i32,
-    hot_x: i32,
-    hot_y: i32,
-    width: u32,
-    height: u32,
-    formats: Vec<wl_shm::Format>,
-    done: bool,
-    stopped: bool,
-    ready: bool,
-    failed: bool,
-}
-
 struct WlState {
     shm: Option<wl_shm::WlShm>,
-    seat: Option<wl_seat::WlSeat>,
-    pointer: Option<wl_pointer::WlPointer>,
     wlr_mgr: Option<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     ext_mgr: Option<ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1>,
     ext_out_src: Option<ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1>,
@@ -436,34 +390,6 @@ struct WlState {
     toplevel_by_id: HashMap<String, usize>,
     wlr_frames: Vec<WlrFrameState>,
     ext_sessions: Vec<ExtSessionState>,
-    cursor_sessions: Vec<CursorSessionState>,
-}
-
-impl Default for WlState {
-    fn default() -> Self {
-        Self {
-            shm: None,
-            seat: None,
-            pointer: None,
-            wlr_mgr: None,
-            ext_mgr: None,
-            ext_out_src: None,
-            ext_top_src: None,
-            top_list: None,
-            outputs: Vec::new(),
-            toplevels: Vec::new(),
-            toplevel_by_id: HashMap::new(),
-            wlr_frames: Vec::new(),
-            ext_sessions: Vec::new(),
-            cursor_sessions: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ExtTag {
-    Session(usize),
-    Cursor(usize),
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
@@ -483,9 +409,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
             } => match interface.as_str() {
                 "wl_shm" if state.shm.is_none() => {
                     state.shm = Some(registry.bind(name, version.min(2), qh, ()));
-                }
-                "wl_seat" if state.seat.is_none() => {
-                    state.seat = Some(registry.bind(name, version.min(9), qh, ()));
                 }
                 "zwlr_screencopy_manager_v1" if state.wlr_mgr.is_none() => {
                     state.wlr_mgr = Some(registry.bind(name, version.min(3), qh, ()));
@@ -554,40 +477,6 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for WlState {
         _: &mut Self,
         _: &wl_buffer::WlBuffer,
         _: wl_buffer::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-impl Dispatch<wl_seat::WlSeat, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        seat: &wl_seat::WlSeat,
-        event: wl_seat::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(caps),
-        } = event
-        {
-            if caps.contains(wl_seat::Capability::Pointer) {
-                if state.pointer.is_none() {
-                    state.pointer = Some(seat.get_pointer(qh, ()));
-                }
-            } else if let Some(ptr) = state.pointer.take() {
-                ptr.release();
-            }
-        }
-    }
-}
-impl Dispatch<wl_pointer::WlPointer, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &wl_pointer::WlPointer,
-        _: wl_pointer::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
@@ -733,117 +622,50 @@ impl Dispatch<ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1, (
     }
 }
 
-impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, ExtTag> for WlState {
+impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, usize> for WlState {
     fn event(
         state: &mut Self,
         _: &ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
         event: ext_image_copy_capture_session_v1::Event,
-        tag: &ExtTag,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match *tag {
-            ExtTag::Session(idx) => {
-                let Some(s) = state.ext_sessions.get_mut(idx) else {
-                    return;
-                };
-                match event {
-                    ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
-                        s.width = width;
-                        s.height = height;
-                    }
-                    ext_image_copy_capture_session_v1::Event::ShmFormat {
-                        format: WEnum::Value(fmt),
-                    } => {
-                        s.formats.push(fmt);
-                    }
-                    ext_image_copy_capture_session_v1::Event::Done => s.done = true,
-                    ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,
-                    _ => {}
-                }
-            }
-            ExtTag::Cursor(idx) => {
-                let Some(c) = state.cursor_sessions.get_mut(idx) else {
-                    return;
-                };
-                match event {
-                    ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
-                        c.width = width;
-                        c.height = height;
-                    }
-                    ext_image_copy_capture_session_v1::Event::ShmFormat {
-                        format: WEnum::Value(fmt),
-                    } => {
-                        c.formats.push(fmt);
-                    }
-                    ext_image_copy_capture_session_v1::Event::Done => c.done = true,
-                    ext_image_copy_capture_session_v1::Event::Stopped => c.stopped = true,
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-impl Dispatch<ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1, ExtTag> for WlState {
-    fn event(
-        state: &mut Self,
-        _: &ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
-        event: ext_image_copy_capture_frame_v1::Event,
-        tag: &ExtTag,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match *tag {
-            ExtTag::Session(idx) => {
-                let Some(s) = state.ext_sessions.get_mut(idx) else {
-                    return;
-                };
-                match event {
-                    ext_image_copy_capture_frame_v1::Event::Ready => s.ready = true,
-                    ext_image_copy_capture_frame_v1::Event::Failed { .. } => s.failed = true,
-                    _ => {}
-                }
-            }
-            ExtTag::Cursor(idx) => {
-                let Some(c) = state.cursor_sessions.get_mut(idx) else {
-                    return;
-                };
-                match event {
-                    ext_image_copy_capture_frame_v1::Event::Ready => c.ready = true,
-                    ext_image_copy_capture_frame_v1::Event::Failed { .. } => c.failed = true,
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-impl Dispatch<ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1, usize>
-    for WlState
-{
-    fn event(
-        state: &mut Self,
-        _: &ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
-        event: ext_image_copy_capture_cursor_session_v1::Event,
         idx: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(c) = state.cursor_sessions.get_mut(*idx) else {
+        let Some(s) = state.ext_sessions.get_mut(*idx) else {
             return;
         };
         match event {
-            ext_image_copy_capture_cursor_session_v1::Event::Enter => c.entered = true,
-            ext_image_copy_capture_cursor_session_v1::Event::Leave => c.entered = false,
-            ext_image_copy_capture_cursor_session_v1::Event::Position { x, y } => {
-                c.pos_x = x;
-                c.pos_y = y;
+            ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
+                s.width = width;
+                s.height = height;
             }
-            ext_image_copy_capture_cursor_session_v1::Event::Hotspot { x, y } => {
-                c.hot_x = x;
-                c.hot_y = y;
+            ext_image_copy_capture_session_v1::Event::ShmFormat {
+                format: WEnum::Value(fmt),
+            } => {
+                s.formats.push(fmt);
             }
+            ext_image_copy_capture_session_v1::Event::Done => s.done = true,
+            ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1, usize> for WlState {
+    fn event(
+        state: &mut Self,
+        _: &ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        idx: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(s) = state.ext_sessions.get_mut(*idx) else {
+            return;
+        };
+        match event {
+            ext_image_copy_capture_frame_v1::Event::Ready => s.ready = true,
+            ext_image_copy_capture_frame_v1::Event::Failed { .. } => s.failed = true,
             _ => {}
         }
     }
@@ -908,7 +730,6 @@ pub struct WaylandCapturer {
     shm_dir: PathBuf,
     output_slots: Vec<ShmSlot>,
     window_slot: Option<ShmSlot>,
-    cursor_slot: Option<ShmSlot>,
 }
 
 impl WaylandCapturer {
@@ -933,7 +754,6 @@ impl WaylandCapturer {
             shm_dir,
             output_slots: Vec::new(),
             window_slot: None,
-            cursor_slot: None,
         };
         if persistent {
             capturer.prewarm_pools()?;
@@ -943,21 +763,14 @@ impl WaylandCapturer {
 
     fn prewarm_pools(&mut self) -> Result<()> {
         let shm = self.state.shm.clone().context("Missing wl_shm")?;
-        // Pre-allocate window & cursor slots so the very first shortcut pays zero mmap/page-fault cost.
         self.window_slot = Some(ShmSlot::new_memfd(
             &shm,
             &self.qh,
             c"dotfiles-win-cap",
             2560 * 1440 * 4 + 4096,
         )?);
-        self.cursor_slot = Some(ShmSlot::new_memfd(
-            &shm,
-            &self.qh,
-            c"dotfiles-cur-cap",
-            256 * 256 * 4,
-        )?);
-        let initial_outputs = self.state.outputs.len().max(1);
-        for i in 0..initial_outputs {
+        let initial_slots = self.state.outputs.len().max(1) + 1;
+        for i in 0..initial_slots {
             let path = self.shm_dir.join(format!("output-{i}.bmp"));
             self.output_slots.push(ShmSlot::new_file(
                 &shm,
@@ -1029,7 +842,7 @@ impl WaylandCapturer {
         } else {
             ext_image_copy_capture_manager_v1::Options::empty()
         };
-        let session = ext_mgr.create_session(&source, options, &self.qh, ExtTag::Session(0));
+        let session = ext_mgr.create_session(&source, options, &self.qh, 0);
         self.conn.flush()?;
 
         while !self.state.ext_sessions[0].done && !self.state.ext_sessions[0].stopped {
@@ -1069,7 +882,7 @@ impl WaylandCapturer {
             &self.qh,
             (),
         );
-        let frame = session.create_frame(&self.qh, ExtTag::Session(0));
+        let frame = session.create_frame(&self.qh, 0);
         frame.attach_buffer(&buffer);
         frame.capture();
         self.conn.flush()?;
@@ -1118,7 +931,8 @@ impl WaylandCapturer {
         monitors: &[MonitorSpec],
         session_dir: &Path,
         with_cursor: bool,
-    ) -> Result<OutputBatch> {
+        cursor_pos: Option<(f64, f64)>,
+    ) -> Result<Vec<CapturedOutput>> {
         self.dispatch_nonblocking()?;
         let mut targets: Vec<(MonitorSpec, wl_output::WlOutput)> = Vec::with_capacity(monitors.len());
         for m in monitors {
@@ -1139,15 +953,20 @@ impl WaylandCapturer {
             bail!("No active displays are available");
         }
 
-        let can_cursor_sprite = with_cursor
-            && self.state.pointer.is_some()
-            && self.state.ext_mgr.is_some()
-            && self.state.ext_out_src.is_some();
+        let cursor_targets: Vec<usize> = if with_cursor {
+            targets
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (mon, _))| monitor_needs_cursor(mon, cursor_pos).then_some(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         if self.state.wlr_mgr.is_some() {
-            self.capture_outputs_wlr(&targets, session_dir, with_cursor, can_cursor_sprite)
+            self.capture_outputs_wlr(&targets, &cursor_targets, session_dir)
         } else if self.state.ext_mgr.is_some() && self.state.ext_out_src.is_some() {
-            self.capture_outputs_ext(&targets, session_dir, with_cursor, can_cursor_sprite)
+            self.capture_outputs_ext(&targets, &cursor_targets, session_dir)
         } else {
             bail!("Compositor advertises neither zwlr_screencopy nor ext_image_copy_capture");
         }
@@ -1156,17 +975,11 @@ impl WaylandCapturer {
     fn capture_outputs_wlr(
         &mut self,
         targets: &[(MonitorSpec, wl_output::WlOutput)],
+        cursor_targets: &[usize],
         session_dir: &Path,
-        with_cursor: bool,
-        use_cursor_sprite: bool,
-    ) -> Result<OutputBatch> {
+    ) -> Result<Vec<CapturedOutput>> {
         let wlr_mgr = self.state.wlr_mgr.clone().unwrap();
-        let fallback_full_cursor = with_cursor && !use_cursor_sprite;
-        let frame_count = if fallback_full_cursor {
-            targets.len() * 2
-        } else {
-            targets.len()
-        };
+        let frame_count = targets.len() + cursor_targets.len();
 
         self.state.wlr_frames.clear();
         self.state
@@ -1177,29 +990,9 @@ impl WaylandCapturer {
         for (i, (_, output)) in targets.iter().enumerate() {
             wlr_proxies.push(wlr_mgr.capture_output(0, output, &self.qh, i));
         }
-        if fallback_full_cursor {
-            for (i, (_, output)) in targets.iter().enumerate() {
-                wlr_proxies.push(wlr_mgr.capture_output(1, output, &self.qh, targets.len() + i));
-            }
-        }
-
-        // Start cursor sprite sessions in parallel with output buffer negotiation!
-        let mut cursor_objects = Vec::new();
-        self.state.cursor_sessions.clear();
-        if use_cursor_sprite {
-            let ext_mgr = self.state.ext_mgr.clone().unwrap();
-            let ext_out = self.state.ext_out_src.clone().unwrap();
-            let pointer = self.state.pointer.clone().unwrap();
-            for (i, (mon, output)) in targets.iter().enumerate() {
-                self.state.cursor_sessions.push(CursorSessionState {
-                    output_name: mon.name.clone(),
-                    ..Default::default()
-                });
-                let src = ext_out.create_source(output, &self.qh, ());
-                let csess = ext_mgr.create_pointer_cursor_session(&src, &pointer, &self.qh, i);
-                let sess = csess.get_capture_session(&self.qh, ExtTag::Cursor(i));
-                cursor_objects.push((src, csess, sess));
-            }
+        for (k, &target_idx) in cursor_targets.iter().enumerate() {
+            let (_, output) = &targets[target_idx];
+            wlr_proxies.push(wlr_mgr.capture_output(1, output, &self.qh, targets.len() + k));
         }
 
         self.queue.roundtrip(&mut self.state)?;
@@ -1228,86 +1021,16 @@ impl WaylandCapturer {
             buffers.push(buf);
         }
 
-        // Also submit cursor sprite capture on the output that currently holds the pointer.
-        let mut active_cursor: Option<(
-            usize,
-            wl_buffer::WlBuffer,
-            ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
-            PixelFormat,
-            u32,
-            u32,
-        )> = None;
-        if use_cursor_sprite {
-            let shm = self.state.shm.clone().unwrap();
-            for (i, cs) in self.state.cursor_sessions.iter().enumerate() {
-                if cs.entered && cs.width > 0 && cs.height > 0 {
-                    if let Some(fmt) = pick_preferred_format(&cs.formats) {
-                        let byte_len = (cs.width as usize) * (cs.height as usize) * fmt.bpp();
-                        if self.cursor_slot.is_none() {
-                            self.cursor_slot = Some(ShmSlot::new_memfd(
-                                &shm,
-                                &self.qh,
-                                c"dotfiles-cur-cap",
-                                byte_len.max(65536),
-                            )?);
-                        }
-                        let slot = self.cursor_slot.as_mut().unwrap();
-                        slot.ensure_capacity(byte_len)?;
-                        let buf = slot.pool.create_buffer(
-                            0,
-                            cs.width as i32,
-                            cs.height as i32,
-                            (cs.width as usize * fmt.bpp()) as i32,
-                            fmt.to_wl(),
-                            &self.qh,
-                            (),
-                        );
-                        let frame = cursor_objects[i]
-                            .2
-                            .create_frame(&self.qh, ExtTag::Cursor(i));
-                        frame.attach_buffer(&buf);
-                        frame.capture();
-                        active_cursor = Some((i, buf, frame, fmt, cs.width, cs.height));
-                        break;
-                    }
-                }
-            }
-        }
-
         self.conn.flush()?;
 
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let outputs_done = self
-                .state
-                .wlr_frames
-                .iter()
-                .all(|f| f.ready || f.failed);
-            let cursor_done = match &active_cursor {
-                Some((idx, ..)) => {
-                    let c = &self.state.cursor_sessions[*idx];
-                    c.ready || c.failed || c.stopped || !c.entered
-                }
-                None => true,
-            };
-            if outputs_done && cursor_done {
-                break;
-            }
+        while !self.state.wlr_frames.iter().all(|f| f.ready || f.failed) {
             if Instant::now() >= deadline {
                 for b in buffers {
                     b.destroy();
                 }
                 for f in wlr_proxies {
                     f.destroy();
-                }
-                if let Some((_, b, f, ..)) = active_cursor {
-                    f.destroy();
-                    b.destroy();
-                }
-                for (src, csess, sess) in cursor_objects {
-                    sess.destroy();
-                    csess.destroy();
-                    src.destroy();
                 }
                 bail!("Timed out capturing displays");
             }
@@ -1319,45 +1042,6 @@ impl WaylandCapturer {
         }
         for f in wlr_proxies {
             f.destroy();
-        }
-
-        let cursor = if let Some((idx, buf, frame, fmt, cw, ch)) = active_cursor {
-            let ready = self.state.cursor_sessions[idx].ready;
-            let output_name = self.state.cursor_sessions[idx].output_name.clone();
-            let pixel_x = self.state.cursor_sessions[idx].pos_x - self.state.cursor_sessions[idx].hot_x;
-            let pixel_y = self.state.cursor_sessions[idx].pos_y - self.state.cursor_sessions[idx].hot_y;
-            frame.destroy();
-            buf.destroy();
-            if ready {
-                let raw = self
-                    .cursor_slot
-                    .as_ref()
-                    .unwrap()
-                    .as_slice((cw as usize) * (ch as usize) * fmt.bpp());
-                let rgba = convert_to_rgba(raw, cw, ch, cw as usize * fmt.bpp(), fmt);
-                let png_bytes = encode_rgba_png_fast(&rgba, cw, ch)?;
-                let cursor_path = session_dir.join("cursor.png");
-                fs::write(&cursor_path, &png_bytes)?;
-                Some(CursorSprite {
-                    output_name,
-                    path: cursor_path,
-                    pixel_x,
-                    pixel_y,
-                    width: cw,
-                    height: ch,
-                    rgba,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        for (src, csess, sess) in cursor_objects {
-            sess.destroy();
-            csess.destroy();
-            src.destroy();
         }
         let _ = self.conn.flush();
 
@@ -1382,8 +1066,8 @@ impl WaylandCapturer {
                 mon.transform,
             )?;
 
-            let cursor_path = if fallback_full_cursor {
-                let ci = targets.len() + i;
+            let cursor_path = if let Some(k) = cursor_targets.iter().position(|&idx| idx == i) {
+                let ci = targets.len() + k;
                 let cinfo = &self.state.wlr_frames[ci];
                 let cfmt = PixelFormat::from_wl(cinfo.format.unwrap())
                     .context("Unsupported display SHM format")?;
@@ -1410,24 +1094,18 @@ impl WaylandCapturer {
             });
         }
 
-        Ok(OutputBatch { outputs, cursor })
+        Ok(outputs)
     }
 
     fn capture_outputs_ext(
         &mut self,
         targets: &[(MonitorSpec, wl_output::WlOutput)],
+        cursor_targets: &[usize],
         session_dir: &Path,
-        with_cursor: bool,
-        use_cursor_sprite: bool,
-    ) -> Result<OutputBatch> {
+    ) -> Result<Vec<CapturedOutput>> {
         let ext_mgr = self.state.ext_mgr.clone().unwrap();
         let ext_out = self.state.ext_out_src.clone().unwrap();
-        let fallback_full_cursor = with_cursor && !use_cursor_sprite;
-        let total = if fallback_full_cursor {
-            targets.len() * 2
-        } else {
-            targets.len()
-        };
+        let total = targets.len() + cursor_targets.len();
 
         self.state.ext_sessions.clear();
         self.state
@@ -1442,21 +1120,19 @@ impl WaylandCapturer {
                 &src,
                 ext_image_copy_capture_manager_v1::Options::empty(),
                 &self.qh,
-                ExtTag::Session(i),
+                i,
             );
             sources.push(src);
             sessions.push(sess);
         }
-        if fallback_full_cursor {
-            for (i, src) in sources.iter().enumerate() {
-                let sess = ext_mgr.create_session(
-                    src,
-                    ext_image_copy_capture_manager_v1::Options::PaintCursors,
-                    &self.qh,
-                    ExtTag::Session(targets.len() + i),
-                );
-                sessions.push(sess);
-            }
+        for (k, &target_idx) in cursor_targets.iter().enumerate() {
+            let sess = ext_mgr.create_session(
+                &sources[target_idx],
+                ext_image_copy_capture_manager_v1::Options::PaintCursors,
+                &self.qh,
+                targets.len() + k,
+            );
+            sessions.push(sess);
         }
         self.conn.flush()?;
         while self.state.ext_sessions.iter().any(|s| !s.done && !s.stopped) {
@@ -1488,7 +1164,7 @@ impl WaylandCapturer {
                 &self.qh,
                 (),
             );
-            let frame = sess.create_frame(&self.qh, ExtTag::Session(i));
+            let frame = sess.create_frame(&self.qh, i);
             frame.attach_buffer(&buf);
             frame.capture();
             buffers.push(buf);
@@ -1535,8 +1211,8 @@ impl WaylandCapturer {
                 false,
                 mon.transform,
             )?;
-            let cursor_path = if fallback_full_cursor {
-                let ci = targets.len() + i;
+            let cursor_path = if let Some(k) = cursor_targets.iter().position(|&idx| idx == i) {
+                let ci = targets.len() + k;
                 let (cw, ch, cstride, cfmt) = chosen_formats[ci];
                 let cpath = session_dir.join(format!("screen-{i}-cursor.bmp"));
                 finalize_output_bmp(
@@ -1559,11 +1235,19 @@ impl WaylandCapturer {
                 cursor_path,
             });
         }
-        Ok(OutputBatch {
-            outputs,
-            cursor: None,
-        })
+        Ok(outputs)
     }
+}
+
+fn monitor_needs_cursor(mon: &MonitorSpec, cursor_pos: Option<(f64, f64)>) -> bool {
+    let Some((cx, cy)) = cursor_pos else {
+        return true;
+    };
+    const CURSOR_MARGIN: f64 = 128.0;
+    cx >= mon.x - CURSOR_MARGIN
+        && cx < mon.x + mon.width + CURSOR_MARGIN
+        && cy >= mon.y - CURSOR_MARGIN
+        && cy < mon.y + mon.height + CURSOR_MARGIN
 }
 
 impl Drop for WaylandCapturer {
@@ -1644,36 +1328,6 @@ fn map_transform(x: usize, y: usize, w: usize, h: usize, transform: u64) -> (usi
         7 => (h - 1 - y, w - 1 - x),
         _ => (x, y),
     }
-}
-
-fn convert_to_rgba(raw: &[u8], w: u32, h: u32, stride: usize, format: PixelFormat) -> Vec<u8> {
-    let wu = w as usize;
-    let hu = h as usize;
-    let bpp = format.bpp();
-    let mut out = vec![0u8; wu * hu * 4];
-    for y in 0..hu {
-        let srow = &raw[y * stride..y * stride + wu * bpp];
-        let drow = &mut out[y * wu * 4..(y + 1) * wu * 4];
-        match format {
-            PixelFormat::Bgra => {
-                for (sp, dp) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
-                    dp[0] = sp[2];
-                    dp[1] = sp[1];
-                    dp[2] = sp[0];
-                    dp[3] = sp[3];
-                }
-            }
-            PixelFormat::Rgba => {
-                drow.copy_from_slice(srow);
-            }
-            _ => {
-                for (sp, dp) in srow.chunks_exact(bpp).zip(drow.chunks_exact_mut(4)) {
-                    dp.copy_from_slice(&format.read_rgba(sp));
-                }
-            }
-        }
-    }
-    out
 }
 
 pub fn frame_window_raw(
@@ -1765,20 +1419,6 @@ pub fn encode_png_fast(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-pub fn encode_rgba_png_fast(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
-    let mut buf = Vec::with_capacity((rgba.len() / 2).max(1024));
-    {
-        let mut enc = png::Encoder::new(&mut buf, width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
-        enc.set_filter(png::Filter::Sub);
-        let mut writer = enc.write_header()?;
-        writer.write_image_data(rgba)?;
-    }
-    Ok(buf)
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct LogicalRect {
     pub x: f64,
@@ -1853,7 +1493,6 @@ pub fn sample_bmp_pixel(path: &Path, x: u32, y: u32) -> Result<[u8; 3]> {
 
 pub fn crop_region_from_outputs(
     outputs: &[CapturedOutput],
-    cursor: Option<&CursorSprite>,
     sel: LogicalRect,
     include_cursor: bool,
 ) -> Result<(u32, u32, Vec<u8>)> {
@@ -1880,7 +1519,7 @@ pub fn crop_region_from_outputs(
     let mut rgb = vec![0u8; out_w as usize * out_h as usize * 3];
 
     for (out, left, top, right, bottom) in intersecting {
-        let src_path = if include_cursor && cursor.is_none() {
+        let src_path = if include_cursor {
             out.cursor_path.as_deref().unwrap_or(&out.plain_path)
         } else {
             &out.plain_path
@@ -1953,58 +1592,6 @@ pub fn crop_region_from_outputs(
                     rgb[di] = r;
                     rgb[di + 1] = g;
                     rgb[di + 2] = b;
-                }
-            }
-        }
-
-        if include_cursor
-            && let Some(cur) = cursor
-            && cur.output_name == out.monitor.name
-        {
-            let scale_ratio = max_scale / out.monitor.scale;
-            let cur_x = (out.monitor.x - sel.x) * max_scale + (cur.pixel_x as f64) * scale_ratio;
-            let cur_y = (out.monitor.y - sel.y) * max_scale + (cur.pixel_y as f64) * scale_ratio;
-            let cur_w = ((cur.width as f64) * scale_ratio).round() as i64;
-            let cur_h = ((cur.height as f64) * scale_ratio).round() as i64;
-            let cx0 = cur_x.floor() as i64;
-            let cy0 = cur_y.floor() as i64;
-            for py in 0..cur_h {
-                let dy = cy0 + py;
-                if dy < 0 || dy >= out_h as i64 {
-                    continue;
-                }
-                let sy = ((py as f64 / scale_ratio).floor() as i64).clamp(0, cur.height as i64 - 1)
-                    as usize;
-                for px in 0..cur_w {
-                    let dx = cx0 + px;
-                    if dx < 0 || dx >= out_w as i64 {
-                        continue;
-                    }
-                    let sx = ((px as f64 / scale_ratio).floor() as i64)
-                        .clamp(0, cur.width as i64 - 1) as usize;
-                    let si = (sy * cur.width as usize + sx) * 4;
-                    let a = cur.rgba[si + 3] as u32;
-                    if a == 0 {
-                        continue;
-                    }
-                    let di = (dy as usize * out_w as usize + dx as usize) * 3;
-                    if a == 255 {
-                        rgb[di] = cur.rgba[si];
-                        rgb[di + 1] = cur.rgba[si + 1];
-                        rgb[di + 2] = cur.rgba[si + 2];
-                    } else {
-                        let inv = 255 - a;
-                        // Cursor buffers from Wayland are premultiplied ARGB8888;
-                        // clamp after adding so over-bright channels never wrap.
-                        rgb[di] = (cur.rgba[si] as u32 + (rgb[di] as u32 * inv + 127) / 255)
-                            .min(255) as u8;
-                        rgb[di + 1] = (cur.rgba[si + 1] as u32
-                            + (rgb[di + 1] as u32 * inv + 127) / 255)
-                            .min(255) as u8;
-                        rgb[di + 2] = (cur.rgba[si + 2] as u32
-                            + (rgb[di + 2] as u32 * inv + 127) / 255)
-                            .min(255) as u8;
-                    }
                 }
             }
         }
@@ -2140,6 +1727,17 @@ mod tests {
             p
         };
         let left_path = write_solid_bmp("left.bmp", 10, 10, [10, 20, 30]);
+        let left_cursor_path = dir.path().join("left-cursor.bmp");
+        {
+            let mut data = fs::read(&left_path).unwrap();
+            for y in 2..4usize {
+                for x in 6..8usize {
+                    let i = BMP_HEADER_LEN + (y * 10 + x) * 4;
+                    data[i..i + 4].copy_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+            fs::write(&left_cursor_path, &data).unwrap();
+        }
         let right_path = write_solid_bmp("right.bmp", 10, 10, [100, 110, 120]);
         let outputs = vec![
             CapturedOutput {
@@ -2154,7 +1752,7 @@ mod tests {
                     focused: true,
                 },
                 plain_path: left_path,
-                cursor_path: None,
+                cursor_path: Some(left_cursor_path),
             },
             CapturedOutput {
                 monitor: MonitorSpec {
@@ -2171,24 +1769,101 @@ mod tests {
                 cursor_path: None,
             },
         ];
-        let cursor = CursorSprite {
-            output_name: "DP-1".into(),
-            path: dir.path().join("cursor.png"),
-            pixel_x: 6,
-            pixel_y: 2,
-            width: 2,
-            height: 2,
-            rgba: vec![255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255],
-        };
         let sel = LogicalRect { x: 5., y: 0., width: 10., height: 6. };
-        let (w, h, no_cur) = crop_region_from_outputs(&outputs, Some(&cursor), sel, false).unwrap();
+        let (w, h, no_cur) = crop_region_from_outputs(&outputs, sel, false).unwrap();
         assert_eq!((w, h), (10, 6));
         assert_eq!(&no_cur[0..3], &[10, 20, 30]);
         assert_eq!(&no_cur[5 * 3..6 * 3], &[100, 110, 120]);
         assert_eq!(&no_cur[(2 * 10 + 1) * 3..(2 * 10 + 2) * 3], &[10, 20, 30]);
 
-        let (_, _, with_cur) = crop_region_from_outputs(&outputs, Some(&cursor), sel, true).unwrap();
+        let (_, _, with_cur) = crop_region_from_outputs(&outputs, sel, true).unwrap();
         assert_eq!(&with_cur[(2 * 10 + 1) * 3..(2 * 10 + 2) * 3], &[255, 0, 0]);
         assert_eq!(&with_cur[(3 * 10 + 2) * 3..(3 * 10 + 3) * 3], &[255, 0, 0]);
+        assert_eq!(&with_cur[5 * 3..6 * 3], &[100, 110, 120]);
+    }
+
+    #[test]
+    fn monitor_needs_cursor_selects_overlapping_and_seam_monitors() {
+        let bottom = MonitorSpec {
+            name: "DP-3".into(),
+            x: 0.,
+            y: 1080.,
+            width: 2560.,
+            height: 1440.,
+            scale: 1.,
+            transform: 0,
+            focused: true,
+        };
+        let top = MonitorSpec {
+            name: "HDMI-A-1".into(),
+            x: 320.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+            scale: 1.,
+            transform: 0,
+            focused: false,
+        };
+        assert!(monitor_needs_cursor(&bottom, Some((1280., 1800.))));
+        assert!(!monitor_needs_cursor(&top, Some((1280., 1800.))));
+
+        assert!(monitor_needs_cursor(&bottom, Some((1000., 1082.))));
+        assert!(monitor_needs_cursor(&top, Some((1000., 1082.))));
+
+        assert!(monitor_needs_cursor(&bottom, None));
+        assert!(monitor_needs_cursor(&top, None));
+    }
+
+    #[test]
+    #[ignore]
+    fn wayland_capture_outputs_renders_cursor_when_enabled() {
+        let mut capturer = WaylandCapturer::connect(false).expect("connect to Wayland");
+        assert!(!capturer.state.outputs.is_empty(), "expected at least one Wayland output");
+        let monitors: Vec<MonitorSpec> = capturer
+            .state
+            .outputs
+            .iter()
+            .map(|o| MonitorSpec {
+                name: o.name.clone(),
+                x: 0.,
+                y: 0.,
+                width: 800.,
+                height: 600.,
+                scale: 1.,
+                transform: o.transform,
+                focused: true,
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let sel = LogicalRect { x: 180., y: 130., width: 64., height: 64. };
+
+        let plain_only = capturer
+            .capture_outputs(&monitors, dir.path(), false, None)
+            .expect("plain capture_outputs");
+        assert_eq!(plain_only.len(), 1);
+        assert!(plain_only[0].cursor_path.is_none());
+        let (w0, h0, plain_rgb) = crop_region_from_outputs(&plain_only, sel, false).unwrap();
+        assert_eq!((w0, h0), (64, 64));
+        let plain_non_bg = plain_rgb
+            .chunks_exact(3)
+            .filter(|p| *p != [0x20, 0x30, 0x40])
+            .count();
+        assert_eq!(plain_non_bg, 0, "plain capture unexpectedly contained cursor pixels");
+
+        let with_cur_dir = tempfile::tempdir().unwrap();
+        let captured = capturer
+            .capture_outputs(&monitors, with_cur_dir.path(), true, Some((200., 150.)))
+            .expect("cursor capture_outputs");
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].cursor_path.is_some(), "cursor_path missing");
+        let (w1, h1, with_cursor) = crop_region_from_outputs(&captured, sel, true).unwrap();
+        assert_eq!((w1, h1), (64, 64));
+        let diff_pixels = plain_rgb
+            .chunks_exact(3)
+            .zip(with_cursor.chunks_exact(3))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(diff_pixels > 50, "expected visible cursor pixels, found only {diff_pixels}");
+        eprintln!("E2E cursor crop verified: {diff_pixels} cursor pixels in 64x64 patch");
     }
 }

@@ -528,7 +528,7 @@ Scope {
             controller: root
             screen: modelData
             display: root.data.outputs.find(o => o.name === modelData.name)
-                || ({name: modelData.name, x: 0, y: 0, width: 0, height: 0, scale: 1, plain: "", cursor: "", cursorSprite: null})
+                || ({name: modelData.name, x: 0, y: 0, width: 0, height: 0, scale: 1, plain: "", cursor: ""})
         }
     }
     Variants {
