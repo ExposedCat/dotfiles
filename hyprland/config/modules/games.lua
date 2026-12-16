@@ -79,12 +79,24 @@ hl.window_rule({
     tag = "+" .. tag,
 })
 
+-- Keep unfocused game windows ticking so backgrounded multiplayer games do not
+-- stall their main/network loop on Wayland frame callbacks or FIFO locks.
+hl.config({
+    misc = {
+        render_unfocused_fps = 60,
+    },
+    render = {
+        not_shown_fifo_lock = 1,
+    },
+})
+
 -- Games often set fixed X11 size hints, which would make Hyprland float them.
 hl.window_rule({
     name = "game-workspace",
     match = { tag = tag },
     tile = true,
     fullscreen = true,
+    render_unfocused = true,
 })
 
 -- Both ends of a monitor's list are empty; "m~1" resolves to the leftmost.
