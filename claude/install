@@ -81,3 +81,200 @@ for provider_config in "$HOME"/.t3/userdata/providers/antigravity/*/config; do
     link_instructions "$provider_config/AGENTS.md"
 done
 shopt -u nullglob
+
+PYTHONDONTWRITEBYTECODE=1 python3 - \
+    "$HOME" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}" \
+    "$codex_directory/config.toml" \
+    "$HOME/.claude.json" \
+    "$antigravity_directory/mcp_config.json" \
+    "$opencode_directory" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import tomllib
+from typing import Any
+
+DEFAULT_BREVLADA_URL = "http://127.0.0.1:38471/mcp"
+JSONC_TOKEN_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/',
+    re.DOTALL,
+)
+TRAILING_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])')
+BREVLADA_TOML_HEADER_RE = re.compile(
+    r"""^[ \t]*\[mcp_servers\.(?:brevlada|"brevlada"|'brevlada')\][ \t]*(?:#.*)?$"""
+)
+TOML_HEADER_RE = re.compile(r"^[ \t]*\[")
+TOML_URL_RE = re.compile(r"^[ \t]*url[ \t]*=")
+
+
+def resolve_brevlada_url(home: Path, data_home: Path) -> str:
+    for candidate in (
+        home / ".var/app/com.chipichapa.Brevlada/data/brevlada/mcp.json",
+        data_home / "brevlada/mcp.json",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict):
+            url = payload.get("url")
+            if isinstance(url, str) and url:
+                return url
+    return DEFAULT_BREVLADA_URL
+
+
+def write_text_atomic(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        mode = stat.S_IMODE(path.stat().st_mode)
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_json_object(path: Path, allow_jsonc: bool = False) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    raw = path.read_text(encoding="utf-8")
+    if not raw.strip():
+        return {}
+    if allow_jsonc:
+        raw = JSONC_TOKEN_RE.sub(
+            lambda m: m.group(0) if m.group(0).startswith('"') else "",
+            raw,
+        )
+        raw = TRAILING_COMMA_RE.sub(
+            lambda m: "" if m.group(0) == "," else m.group(0),
+            raw,
+        )
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return data
+
+
+def update_json_server(
+    path: Path,
+    keys: tuple[str, ...],
+    entry: dict[str, Any],
+    allow_jsonc: bool = False,
+) -> None:
+    data = load_json_object(path, allow_jsonc=allow_jsonc)
+    container: dict[str, Any] = data
+    for key in keys[:-1]:
+        child = container.get(key)
+        if child is None:
+            child = {}
+            container[key] = child
+        elif not isinstance(child, dict):
+            raise ValueError(f"{path}: expected object at '{key}'")
+        container = child
+    if container.get(keys[-1]) == entry:
+        return
+    container[keys[-1]] = entry
+    write_text_atomic(path, json.dumps(data, indent=2) + "\n")
+
+
+def update_codex_toml(path: Path, url: str) -> None:
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    parsed = tomllib.loads(existing) if existing.strip() else {}
+    mcp_servers = parsed.get("mcp_servers")
+    if (
+        isinstance(mcp_servers, dict)
+        and isinstance(mcp_servers.get("brevlada"), dict)
+        and mcp_servers["brevlada"].get("url") == url
+    ):
+        return
+
+    url_line = f"url = {json.dumps(url)}\n"
+    lines = existing.splitlines(keepends=True)
+    header_index = next(
+        (i for i, line in enumerate(lines) if BREVLADA_TOML_HEADER_RE.match(line)),
+        None,
+    )
+
+    if header_index is not None:
+        end_index = next(
+            (
+                i
+                for i in range(header_index + 1, len(lines))
+                if TOML_HEADER_RE.match(lines[i])
+            ),
+            len(lines),
+        )
+        url_index = next(
+            (
+                i
+                for i in range(header_index + 1, end_index)
+                if TOML_URL_RE.match(lines[i])
+            ),
+            None,
+        )
+        if url_index is not None:
+            lines[url_index] = url_line
+        else:
+            if not lines[header_index].endswith("\n"):
+                lines[header_index] += "\n"
+            lines.insert(header_index + 1, url_line)
+        updated = "".join(lines)
+    else:
+        prefix = existing
+        if prefix and not prefix.endswith("\n"):
+            prefix += "\n"
+        if prefix and not prefix.endswith("\n\n"):
+            prefix += "\n"
+        updated = f"{prefix}[mcp_servers.brevlada]\n{url_line}"
+
+    tomllib.loads(updated)
+    write_text_atomic(path, updated)
+
+
+home = Path(sys.argv[1])
+data_home = Path(sys.argv[2])
+codex_config = Path(sys.argv[3])
+claude_config = Path(sys.argv[4])
+antigravity_config = Path(sys.argv[5])
+opencode_dir = Path(sys.argv[6])
+
+brevlada_url = resolve_brevlada_url(home, data_home)
+
+update_codex_toml(codex_config, brevlada_url)
+update_json_server(
+    claude_config,
+    ("mcpServers", "brevlada"),
+    {"type": "http", "url": brevlada_url},
+)
+update_json_server(
+    antigravity_config,
+    ("mcpServers", "brevlada"),
+    {"url": brevlada_url},
+)
+
+opencode_config = opencode_dir / "opencode.jsonc"
+if not opencode_config.exists():
+    opencode_config = opencode_dir / "opencode.json"
+update_json_server(
+    opencode_config,
+    ("mcp", "servers", "brevlada"),
+    {"type": "remote", "url": brevlada_url},
+    allow_jsonc=True,
+)
+PY
