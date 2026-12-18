@@ -1,0 +1,117 @@
+diff --git a/document-portal/document-portal-fuse.c b/document-portal/document-portal-fuse.c
+index 1111111..2222222 100644
+--- a/document-portal/document-portal-fuse.c
++++ b/document-portal/document-portal-fuse.c
+@@ -33,9 +33,11 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/file.h>
+ #include <sys/resource.h>
+ #include <sys/time.h>
+ #include <sys/types.h>
++#include <unistd.h>
+ 
+ #define FUSE_USE_VERSION 35
+ #include <fuse_lowlevel.h>
+@@ -3607,6 +3609,66 @@ xdp_fuse_thread (gpointer data)
+   return NULL;
+ }
+ 
++static int mount_lock_fd = -1;
++
++static void
++xdp_fuse_release_mount_lock (void)
++{
++  if (mount_lock_fd >= 0)
++    {
++      close (mount_lock_fd);
++      mount_lock_fd = -1;
++    }
++}
++
++static gboolean
++xdp_fuse_acquire_mount_lock (const char  *path,
++                             GError     **error)
++{
++  g_autofree char *runtime_dir = g_path_get_dirname (path);
++  g_autofree char *lock_path = NULL;
++  int fd;
++
++  if (g_mkdir_with_parents (runtime_dir, 0700) != 0)
++    {
++      g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
++                   "Unable to create runtime dir %s: %s", runtime_dir, g_strerror (errno));
++      return FALSE;
++    }
++
++  lock_path = g_strdup_printf ("%s.lock", path);
++  fd = open (lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
++  if (fd < 0)
++    {
++      g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
++                   "Unable to open mount lock %s: %s", lock_path, g_strerror (errno));
++      return FALSE;
++    }
++
++  for (int attempt = 0; attempt < 20; attempt++)
++    {
++      if (flock (fd, LOCK_EX | LOCK_NB) == 0)
++        {
++          mount_lock_fd = fd;
++          return TRUE;
++        }
++      if (errno != EWOULDBLOCK && errno != EINTR)
++        {
++          int errsv = errno;
++          close (fd);
++          g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
++                       "Unable to lock %s: %s", lock_path, g_strerror (errsv));
++          return FALSE;
++        }
++      g_usleep (10000);
++    }
++
++  close (fd);
++  g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
++               "Document portal mount %s is already owned by another instance", path);
++  return FALSE;
++}
++
+ gboolean
+ xdp_fuse_init (GError **error)
+ {
+@@ -3643,6 +3705,9 @@ xdp_fuse_init (GError **error)
+ 
+   path = xdp_fuse_get_mountpoint ();
+ 
++  if (!xdp_fuse_acquire_mount_lock (path, error))
++    return FALSE;
++
+   if ((stat (path, &st) == -1 && errno == ENOTCONN) ||
+       ((statfs_res = statfs (path, &stfs)) == -1 && errno == ENOTCONN) ||
+       (statfs_res == 0 && stfs.f_type == 0x65735546 /* fuse */))
+@@ -3660,6 +3725,7 @@ xdp_fuse_init (GError **error)
+ 
+   if (g_mkdir_with_parents (path, 0700))
+     {
++      xdp_fuse_release_mount_lock ();
+       g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
+                    "Unable to create dir %s", path);
+       return FALSE;
+@@ -3681,6 +3747,7 @@ xdp_fuse_init (GError **error)
+ 
+   if (thread_data.error != NULL)
+     {
++      xdp_fuse_release_mount_lock ();
+       g_propagate_error (error, g_steal_pointer (&thread_data.error));
+       return FALSE;
+     }
+@@ -3712,6 +3779,7 @@ xdp_fuse_exit (void)
+ 
+   g_clear_pointer (&fuse_thread, g_thread_join);
+   g_assert (session == NULL);
++  xdp_fuse_release_mount_lock ();
+ }
+ 
+ const char *

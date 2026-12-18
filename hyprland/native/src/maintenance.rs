@@ -450,6 +450,23 @@ fn payloads(repo: &Path) -> Result<Payloads> {
         config.join("systemd/user/xdg-desktop-portal.service.d/90-peer-disconnect.conf"),
         (override_.into_bytes(), 0o644),
     );
+    let document_portal = release::document_portal_target(repo)?;
+    let document_override = format!(
+        "[Service]\nExecStart=\nExecStart=\"{}\"\n",
+        document_portal.display()
+    );
+    result.insert(
+        config.join("systemd/user/xdg-document-portal.service.d/90-mount-lock.conf"),
+        (document_override.into_bytes(), 0o644),
+    );
+    let document_activation = format!(
+        "[D-BUS Service]\nName=org.freedesktop.portal.Documents\nExec={}\nSystemdService=xdg-document-portal.service\n",
+        document_portal.display()
+    );
+    result.insert(
+        data.join("dbus-1/services/org.freedesktop.portal.Documents.service"),
+        (document_activation.into_bytes(), 0o644),
+    );
     let desktop = format!(
         "[Desktop Entry]\nType=Application\nName=Brevlada\nGenericName=Email Client\nExec=\"{}\" email %U\nIcon=com.chipichapa.Brevlada\nTerminal=false\nCategories=GNOME;GTK;Network;Email;\nMimeType=x-scheme-handler/mailto;\nStartupNotify=true\nDBusActivatable=false\n",
         binary.display()
@@ -531,26 +548,25 @@ fn backend_check() -> Result<()> {
     }
     Ok(())
 }
-fn frontend_running(repo: &Path) -> bool {
-    let Ok(pid) = run(&[
-        "systemctl",
-        "--user",
-        "show",
-        "xdg-desktop-portal.service",
-        "-p",
-        "MainPID",
-        "--value",
-    ]) else {
+fn service_runs(unit: &str, target: Result<PathBuf>) -> bool {
+    let Ok(pid) = run(&["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"]) else {
         return false;
     };
     pid.trim().parse::<u32>().is_ok_and(|p| {
         p > 0
-            && release::target(repo)
+            && target
                 .ok()
                 .and_then(|t| release::digest(&t).ok())
                 .zip(release::digest(&PathBuf::from(format!("/proc/{p}/exe"))).ok())
                 .is_some_and(|(a, b)| a == b)
     })
+}
+fn frontend_running(repo: &Path) -> bool {
+    service_runs("xdg-desktop-portal.service", release::target(repo))
+        && service_runs(
+            "xdg-document-portal.service",
+            release::document_portal_target(repo),
+        )
 }
 fn frontend_check(repo: &Path) -> Result<()> {
     release::verify(repo)?;
@@ -568,6 +584,12 @@ fn refresh(repo: &Path) -> Result<()> {
         "--user",
         "restart",
         "xdg-desktop-portal-hyprland.service",
+    ])?;
+    run(&[
+        "systemctl",
+        "--user",
+        "restart",
+        "xdg-document-portal.service",
     ])?;
     run(&[
         "systemctl",
@@ -632,6 +654,7 @@ fn portals(repo: &Path, args: &[String]) -> Result<()> {
             "--user",
             "is-active",
             "xdg-desktop-portal.service",
+            "xdg-document-portal.service",
             SERVICE,
         ])?;
         println!("Custom portals, file chooser and sharing configuration verified.");
@@ -736,6 +759,7 @@ fn portals(repo: &Path, args: &[String]) -> Result<()> {
         let _ = run(&["systemctl", "--user", "stop", SERVICE]);
         for unit in [
             "xdg-desktop-portal-hyprland.service",
+            "xdg-document-portal.service",
             "xdg-desktop-portal.service",
         ] {
             let _ = run(&["systemctl", "--user", "restart", unit]);

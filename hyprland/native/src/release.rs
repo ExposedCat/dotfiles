@@ -67,25 +67,28 @@ pub fn target(repo: &Path) -> Result<PathBuf> {
         ))
         .join("xdg-desktop-portal"))
 }
+pub fn document_portal_target(repo: &Path) -> Result<PathBuf> {
+    Ok(target(repo)?.with_file_name("xdg-document-portal"))
+}
 pub fn verify(repo: &Path) -> Result<()> {
     let binary = target(repo)?;
+    let document_portal = document_portal_target(repo)?;
     let receipt = read_json(&binary.with_file_name("release.json"))?;
-    if receipt["recipe"] != recipe(repo)? || receipt["fingerprint"] != fingerprint(repo)? {
+    let recipe = recipe(repo)?;
+    if receipt["recipe"] != recipe || receipt["fingerprint"] != fingerprint(repo)? {
         bail!("Local portal recipe differs");
     }
-    if receipt["binary_sha256"] != digest(&binary)?
-        || binary.metadata()?.permissions().mode() & 0o111 == 0
-    {
-        bail!("Local portal checksum or permissions differ");
-    }
-    let version = run(&[&binary.to_string_lossy(), "--version"])?;
-    if version.trim()
-        != format!(
-            "xdg-desktop-portal {}",
-            s(&recipe(repo)?["release"], "version")
-        )
-    {
-        bail!("Local portal version differs");
+    let expected = format!("xdg-desktop-portal {}", s(&recipe["release"], "version"));
+    for (path, key) in [
+        (&binary, "binary_sha256"),
+        (&document_portal, "document_portal_sha256"),
+    ] {
+        if receipt[key] != digest(path)? || path.metadata()?.permissions().mode() & 0o111 == 0 {
+            bail!("Local portal checksum or permissions differ");
+        }
+        if run(&[&path.to_string_lossy(), "--version"])?.trim() != expected {
+            bail!("Local portal version differs");
+        }
     }
     Ok(())
 }
@@ -179,32 +182,41 @@ pub fn build(repo: &Path) -> Result<()> {
     if build.join("build.ninja").exists() {
         c.arg("--reconfigure");
     }
+    c.env("CCACHE_DISABLE", "1");
     c.arg(&build).arg(source).args(OPTIONS);
     output(c, None, Duration::from_secs(300))?;
-    output(
-        command(&[
-            "ninja",
-            "-C",
-            &build.to_string_lossy(),
-            "src/xdg-desktop-portal",
-        ]),
-        None,
-        Duration::from_secs(600),
-    )?;
+    let mut ninja = command(&[
+        "ninja",
+        "-C",
+        &build.to_string_lossy(),
+        "src/xdg-desktop-portal",
+        "document-portal/xdg-document-portal",
+    ]);
+    ninja.env("CCACHE_DISABLE", "1");
+    output(ninja, None, Duration::from_secs(600))?;
     let built = build.join("src/xdg-desktop-portal");
+    let built_document_portal = build.join("document-portal/xdg-document-portal");
     let binary = target(repo)?;
+    let document_portal = document_portal_target(repo)?;
     let expected = format!(
         "xdg-desktop-portal {}",
         s(&recipe(repo)?["release"], "version")
     );
-    if run(&[&built.to_string_lossy(), "--version"])?.trim() != expected {
-        bail!("Built portal reports an unexpected version");
+    for (src, dst) in [(&built, &binary), (&built_document_portal, &document_portal)] {
+        if run(&[&src.to_string_lossy(), "--version"])?.trim() != expected {
+            bail!("Built portal reports an unexpected version");
+        }
+        atomic(dst, &fs::read(src)?)?;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o755))?;
     }
-    atomic(&binary, &fs::read(&built)?)?;
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
     atomic_json(
         &binary.with_file_name("release.json"),
-        &json!({"recipe":recipe(repo)?,"fingerprint":fingerprint(repo)?,"binary_sha256":digest(&binary)?}),
+        &json!({
+            "recipe": recipe(repo)?,
+            "fingerprint": fingerprint(repo)?,
+            "binary_sha256": digest(&binary)?,
+            "document_portal_sha256": digest(&document_portal)?
+        }),
     )?;
     verify(repo)?;
     println!("Verified {expected}: {}", binary.display());

@@ -7,42 +7,58 @@ description: Run Linux GUI applications and diagnostics on a private virtual des
 
 This user requires agent-owned GUI work to stay off their working desktop. Use this skill for every test or diagnostic that creates windows, including ignored GTK/WebKit tests. Prefer non-GUI APIs when they exercise the required behavior. Explicit requests to control an existing user application or browser tab remain scoped to that application.
 
-Use the helper in `scripts/desktop.py`: it creates a named Xvfb display, Openbox window manager, private Xauthority cookie, and private D-Bus session. It wraps the server and every application, input, and capture command in a Bubblewrap mount namespace with a per-session `/tmp`, removes inherited Wayland and desktop-session settings, and forces toolkits to use private X11. Xvfb has both TCP and Linux abstract socket listeners disabled. It does not open a viewer, listen on a network port, or create a system service. A stopped or unhealthy session is an error: repair or restart it; never fall back to the user's display.
+Use the helper in `scripts/desktop.py`: it supports a private X11 desktop (`--backend x11`, default: Xvfb + Openbox in `dev`) and a private headless Wayland/Hyprland desktop (`--backend hyprland`: headless `mutter` + nested `Hyprland` on the host, including Flatpak apps). Both backends create a private D-Bus session and wrap every server, application, input, and capture command in a Bubblewrap mount namespace with a per-session `/tmp` and per-session `/run/user/$UID` (`XDG_RUNTIME_DIR`), stripping inherited host display and session variables. Xvfb has both TCP and Linux abstract socket listeners disabled. It does not open a viewer, listen on a network port, or create a system service. A stopped or unhealthy session is an error: repair or restart it; never fall back to the user's display.
 
-## Mandatory socket protection
+## Mandatory socket and runtime protection
 
 - For agent-owned GUI work, start display servers only through this helper.
-  Never run bare `Xvfb`, `Xorg`, `Xwayland`, or `xvfb-run`, including for a quick
-  check or a reproduction. Do not copy an older helper into a temporary script.
+  Never run bare `Xvfb`, `Xorg`, `Xwayland`, `xvfb-run`, or ad-hoc headless
+  `mutter`/`Hyprland` with a private `dbus-daemon`, including for a quick check
+  or reproduction. Do not copy an older helper into a temporary script.
+- Never start a private `dbus-daemon --session` while inheriting the host's
+  `XDG_RUNTIME_DIR` (`/run/user/$UID`): D-Bus activation on that private bus can
+  spawn host portals against `/run/user/$UID/doc` and disrupt the host session.
 - Never use Xvfb `-displayfd`, `-nolock`, or a low display number. A container,
-  private D-Bus session, or different `DISPLAY` alone does not protect the desktop.
-- Do not expose host X11 sockets inside the private `/tmp`, override its mount,
-  export the environment for use outside the helper, or escape to the host using
-  a forwarding command, `nsenter`, or a shell wrapper.
-- The helper must verify its private mount before starting Xvfb. Symlinked or
-  shared temporary/socket directories are errors. If verification fails, stop;
-  fix the helper rather than weakening isolation or launching a server manually.
-- Never delete, rename, replace, or "clean up" host `/tmp/.X11-unix/*` or
-  `/tmp/.X*-lock` during tests. Report missing or changed host endpoints and stop
-  GUI work; desktop repair is a separate task, not test cleanup.
+  private D-Bus session, or different `DISPLAY`/`WAYLAND_DISPLAY` alone does not
+  protect the desktop.
+- Do not expose host X11 sockets or host `/run/user/$UID` inside the private
+  namespace, override its mounts, export the environment for use outside the
+  helper, or escape to the host using a forwarding command, `nsenter`, or a
+  shell wrapper.
+- The helper must verify its private `/tmp` and runtime mounts before starting
+  any display server. Symlinked or shared temporary/socket/runtime directories
+  are errors. If verification fails, stop; fix the helper rather than weakening
+  isolation or launching a server manually.
+- Never delete, rename, replace, or "clean up" host `/tmp/.X11-unix/*`,
+  `/tmp/.X*-lock`, or `/run/user/$UID/*` during tests. Report missing or changed
+  host endpoints and stop GUI work; desktop repair is a separate task, not test
+  cleanup.
 
 ## This machine
 
-The development environment is the Fedora Toolbx container named `dev`, with shared home `/var/home/kitkat`. Run the helper inside that container. In the current Codex shell:
+For X11 tests (`--backend x11`, default), run the helper inside the Fedora Toolbx container named `dev`, with shared home `/var/home/kitkat`:
 
 ```bash
 desktop="/usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
 ```
 
-From a host shell, enter the same container:
+From a host shell, enter `dev` for X11 sessions:
 
 ```bash
 desktop="podman exec --user kitkat dev /usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
 ```
 
-From a Flatpak sandbox that provides `flatpak-spawn`, prepend `flatpak-spawn --host` to that host command. These entry commands depend on the caller's environment; the container-local command is the verified path. Set the `desktop` variable in each shell tool call; shell variables do not persist between calls. Keep screenshots and exchanged artifacts in shared home, preferably `~/.cache/agent-desktops`, rather than relying on `/tmp`, which is private inside helper commands.
+For Wayland, Hyprland, or host Flatpak GUI tests (`--backend hyprland`), run the same helper directly on the host (where `Hyprland`, `mutter`, `grim`, and `flatpak` live):
 
-Some `/usr/local/bin` commands here forward to the host through `distrobox-host-exec`, including `dbus-run-session`. The helper uses container-local display services and rejects a directly launched host-forwarding executable. Do not bypass this by wrapping host commands in a shell. Use native container application binaries for these sessions.
+```bash
+desktop="/usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
+$desktop --session zen-check start --backend hyprland --size 1920x1080
+$desktop --session zen-check run --cwd /var/home/kitkat --timeout 60 -- /usr/bin/flatpak run ...
+```
+
+From a Flatpak sandbox that provides `flatpak-spawn`, prepend `flatpak-spawn --host` to the host command. Set the `desktop` variable in each shell tool call; shell variables do not persist between calls. Keep screenshots and exchanged artifacts in shared home, preferably `~/.cache/agent-desktops`, rather than relying on `/tmp`, which is private inside helper commands.
+
+Some `/usr/local/bin` commands in `dev` forward to the host through `distrobox-host-exec`, including `dbus-run-session` and `flatpak`. The helper rejects host-forwarding executables; run `--backend x11` with container-local binaries in `dev`, or run `--backend hyprland` directly on the host for host/Flatpak binaries.
 
 ## Start and launch
 
@@ -92,17 +108,24 @@ probes from display 0; Unix listener creation can unlink an existing socket.
 This risk also exists when the PID namespace is shared. The helper uses both
 independent layers:
 
-- Bubblewrap mounts a session-owned directory over `/tmp` for Xvfb and every GUI
-  command. Server socket and lock creation/removal stays in that private directory.
-- Explicit display numbers start at 100, under a shared allocation lock; occupied
-  filesystem sockets, symlinks, PID locks, and abstract addresses are skipped.
-  Xvfb's abstract listener is disabled, and a foreign abstract listener causes
-  subsequent operations to fail closed.
+- Bubblewrap mounts session-owned directories over `/tmp` and `/run/user/$UID`
+  for every display server, private D-Bus daemon, and GUI command. Socket, lock,
+  and runtime creation/removal stay in those private directories.
+- On `--backend x11`, explicit display numbers start at 100, under a shared
+  allocation lock; occupied filesystem sockets, symlinks, PID locks, and
+  abstract addresses are skipped. Xvfb's abstract listener is disabled, and a
+  foreign abstract listener causes subsequent operations to fail closed.
+- On `--backend hyprland`, `mutter --headless --wayland --no-x11` and nested
+  `Hyprland` run inside the private `/tmp` and `/run/user/$UID` namespace with
+  the private D-Bus daemon (without host service activation directories).
+  `windows` queries `hyprctl clients -j`, `screenshot` uses `grim`, and `input`
+  dispatches `hyprctl dispatch ...`.
 
-Before starting, the helper records the identities of existing host X11 endpoints.
-It also checks from inside Bubblewrap that `/tmp` and `/tmp/.X11-unix` have the
-expected private directory identities and that the mount namespace differs from
-the caller's, before any display server is launched.
+Before starting, the helper records the identities of existing host X11 and
+runtime (`/run/user/$UID/doc`, `/run/user/$UID/bus`) endpoints. It also checks
+from inside Bubblewrap that `/tmp`, `/tmp/.X11-unix`, and `/run/user/$UID` have
+the expected private directory identities and that the mount namespace differs
+from the caller's, before any display server is launched.
 It checks those identities before GUI work and after cleanup. It never repairs or
 removes a foreign endpoint automatically. Legacy sessions without private mount
 isolation must be stopped by name before reuse. A private D-Bus session or high
