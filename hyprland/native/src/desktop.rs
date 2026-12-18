@@ -19,12 +19,25 @@ fn active(name: &str) -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
+fn in_session_slice(name: &str) -> bool {
+    Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=Slice",
+            "--value",
+            &format!("{PREFIX}{name}.service"),
+        ])
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout == b"session.slice\n")
+}
 fn service(name: &str, args: &[String], restart: bool) -> Result<()> {
     if active(name) {
         return Ok(());
     }
     let mut c = command(&["systemd-run", "--user", "--quiet", "--collect"]);
     c.arg(format!("--unit={PREFIX}{name}")).args([
+        "--slice=session.slice",
         "--property=PartOf=graphical-session.target",
         "--property=After=graphical-session.target",
         "--property=Requisite=graphical-session.target",
@@ -62,6 +75,16 @@ fn service(name: &str, args: &[String], restart: bool) -> Result<()> {
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
+fn start_or_refresh(name: &str, args: &[String], restart: bool, refresh: bool) -> Result<()> {
+    if refresh && active(name) {
+        if in_session_slice(name) {
+            run(&["systemctl", "--user", "restart", &format!("{PREFIX}{name}")])?;
+            return Ok(());
+        }
+        run(&["systemctl", "--user", "stop", &format!("{PREFIX}{name}")])?;
+    }
+    service(name, args, restart)
+}
 pub fn session_start(refresh: bool) -> Result<()> {
     if !env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -71,62 +94,43 @@ pub fn session_start(refresh: bool) -> Result<()> {
         bail!("Desktop services must be started inside the Hyprland session");
     }
     let _lock = Lock::acquire(&runtime()?.join("dotfiles-hyprland-services.lock"), false)?;
-    if refresh && active("automount") {
-        run(&[
-            "systemctl",
-            "--user",
-            "restart",
-            &format!("{PREFIX}automount"),
-        ])?;
-    } else {
-        service(
+    start_or_refresh(
+        "automount",
+        &strings(&[
+            &root().join("bin/dotfiles-desktop").to_string_lossy(),
+            "desktop",
             "automount",
-            &strings(&[
-                &root().join("bin/dotfiles-desktop").to_string_lossy(),
-                "desktop",
-                "automount",
-            ]),
-            true,
-        )?;
-    }
-    if refresh && active("clipboard") {
-        run(&[
-            "systemctl",
-            "--user",
-            "restart",
-            &format!("{PREFIX}clipboard"),
-        ])?;
-    } else {
-        service(
-            "clipboard",
-            &strings(&[
-                &root().join("bin/dotfiles-desktop").to_string_lossy(),
-                "desktop",
-                "clipboard-watch",
-            ]),
-            true,
-        )?;
-    }
+        ]),
+        true,
+        refresh,
+    )?;
+    start_or_refresh(
+        "clipboard",
+        &strings(&[
+            &root().join("bin/dotfiles-desktop").to_string_lossy(),
+            "desktop",
+            "clipboard-watch",
+        ]),
+        true,
+        refresh,
+    )?;
     std::fs::create_dir_all(xdg("XDG_STATE_HOME", ".local/state").join("dotfiles/hyprland"))?;
     for (name, path, field) in [
         ("shell", "shell/shell.qml", "polkit"),
         ("capture", "tools/capture-daemon.qml", "ready"),
     ] {
         if root().join(path).is_file() {
-            if refresh && active(name) {
-                run(&["systemctl", "--user", "restart", &format!("{PREFIX}{name}")])?;
-            } else {
-                service(
-                    name,
-                    &strings(&[
-                        "/usr/bin/quickshell",
-                        "--no-duplicate",
-                        "--path",
-                        &root().join(path).to_string_lossy(),
-                    ]),
-                    true,
-                )?;
-            }
+            start_or_refresh(
+                name,
+                &strings(&[
+                    "/usr/bin/quickshell",
+                    "--no-duplicate",
+                    "--path",
+                    &root().join(path).to_string_lossy(),
+                ]),
+                true,
+                refresh,
+            )?;
             wait_shell(path, name, field)?;
         } else if active(name) {
             run(&["systemctl", "--user", "stop", &format!("{PREFIX}{name}")])?;
@@ -162,7 +166,20 @@ pub fn session_start(refresh: bool) -> Result<()> {
         .output()
         .is_ok_and(|out| out.status.success() && out.stdout == b"loaded\n");
     if refresh && agents_loaded {
-        run(&["systemctl", "--user", "restart", &format!("{PREFIX}agents")])?;
+        if in_session_slice("agents") {
+            run(&["systemctl", "--user", "restart", &format!("{PREFIX}agents")])?;
+        } else {
+            run(&["systemctl", "--user", "stop", &format!("{PREFIX}agents")])?;
+            service(
+                "agents",
+                &strings(&[
+                    &root().join("bin/dotfiles-desktop").to_string_lossy(),
+                    "desktop",
+                    "agents",
+                ]),
+                true,
+            )?;
+        }
     } else {
         service(
             "agents",

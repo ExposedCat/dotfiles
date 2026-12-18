@@ -1,0 +1,12 @@
+[Unit]
+Description=Enable cgroup v2 io.cost QoS on root and home disks
+ConditionPathExists=/sys/fs/cgroup/io.cost.qos
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/var/usrlocal/sbin/dotfiles-iocost-apply
+
+[Install]
+WantedBy=multi-user.target

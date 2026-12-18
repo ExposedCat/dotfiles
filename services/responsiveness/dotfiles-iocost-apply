@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+qos=/sys/fs/cgroup/io.cost.qos
+[[ -w $qos ]] || exit 0
+
+declare -A seen=()
+for mountpoint in / /var/home; do
+    source=$(findmnt -n -o SOURCE "$mountpoint" 2>/dev/null || true)
+    source=${source%%\[*}
+    [[ -b $source ]] || continue
+    while read -r kname type; do
+        [[ $type == disk ]] || continue
+        case "$kname" in
+            loop*|zram*|ram*|sr*) continue ;;
+        esac
+        [[ -r /sys/block/$kname/dev ]] || continue
+        majmin=$(<"/sys/block/$kname/dev")
+        if [[ -z ${seen[$majmin]:-} ]]; then
+            printf '%s enable=1 ctrl=auto\n' "$majmin" > "$qos"
+            seen[$majmin]=1
+        fi
+    done < <(lsblk -sno KNAME,TYPE "$source")
+done

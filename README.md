@@ -85,6 +85,7 @@ service setup.
 | [Desktop apps](apps/README.md) | Pinned Bazecor, OpenLogi, and `wl-screenrec` builds. The loader also installs Dokument and Sele from FlatPark and sets Dokument as the PDF viewer. |
 | [Ptyxis](ptyxis/manage) | Ptyxis preferences, Fish in the `dev` container, font fallback, and the default terminal for applications that use XDG terminal selection. |
 | [Sleep](services/sleep/manage) | Deep sleep, wake diagnostics, and Logi Bolt wake rules. |
+| [Responsiveness](services/responsiveness/manage) | OS/session RAM protection (`uresourced`), compositor/shell CPU & I/O priority, container throttling, `io.cost`, and VM writeback tuning. |
 | [mDNS](services/mdns/manage) | Resolve `.local` hostnames. Use `check` to verify. |
 | [Dev container](containers/dev/Containerfile) | Build dependencies, Fish, `tito`, and the GitHub CLI, exported to the host under `~/.local/bin/` (COPR builds are triggered from the web UI after pushing a `tito` tag; no COPR API token needed). Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
 | [Agent setup](claude/install) | Install shared global instructions, repo skills, and Brevlada MCP across Codex, Claude, Antigravity, and OpenCode. |

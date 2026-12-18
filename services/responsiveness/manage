@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(realpath "${BASH_SOURCE[0]}")
+source_dir=$(dirname "$script")
+case "$#:${1:-}" in
+    1:install|1:check|1:dump|2:dump) ;;
+    *) echo "Usage: $0 {install|check} | dump [DIRECTORY]" >&2; exit 2 ;;
+esac
+
+if [[ -e /run/.containerenv || -e /.dockerenv ]]; then
+    exec distrobox-host-exec bash "$script" "$@"
+fi
+if [[ $(hostname) == server ]]; then
+    echo 'Use infra/setup.sh for the server; these are PC dotfiles.' >&2
+    exit 1
+fi
+
+files=(
+    "uresourced.conf:/etc/uresourced.conf:0644"
+    "system-slice.conf:/etc/systemd/system/system.slice.d/90-desktop-priority.conf:0644"
+    "user-manager-limits.conf:/etc/systemd/system/user@.service.d/90-desktop-priority.conf:0644"
+    "user-session-slice.conf:/etc/systemd/user/session.slice.d/90-desktop-priority.conf:0644"
+    "user-wayland-wm.conf:/etc/systemd/user/wayland-wm@.service.d/90-desktop-priority.conf:0644"
+    "user-shell.conf:/etc/systemd/user/dotfiles-hyprland-shell.service.d/90-desktop-priority.conf:0644"
+    "user-dbus.conf:/etc/systemd/user/dbus-broker.service.d/90-desktop-priority.conf:0644"
+    "user-app-graphical-slice.conf:/etc/systemd/user/app-graphical.slice.d/90-desktop-priority.conf:0644"
+    "user-containers-slice.conf:/etc/systemd/user/user.slice.d/90-desktop-priority.conf:0644"
+    "user-background-slice.conf:/etc/systemd/user/background.slice.d/90-desktop-priority.conf:0644"
+    "90-desktop-responsiveness.conf:/etc/sysctl.d/90-desktop-responsiveness.conf:0644"
+    "dotfiles-iocost-apply:/var/usrlocal/sbin/dotfiles-iocost-apply:0755"
+    "dotfiles-iocost.service:/etc/systemd/system/dotfiles-iocost.service:0644"
+)
+
+case $1 in
+    dump)
+        output=${2:-$source_dir}
+        for entry in "${files[@]}"; do
+            IFS=: read -r name target mode <<< "$entry"
+            [[ -r $target ]] || { echo "Cannot read $target" >&2; exit 1; }
+        done
+        for entry in "${files[@]}"; do
+            IFS=: read -r name target mode <<< "$entry"
+            cp "$target" "$output/$name"
+            chmod "$mode" "$output/$name"
+        done
+        exit 0
+        ;;
+    check)
+        for entry in "${files[@]}"; do
+            IFS=: read -r name target mode <<< "$entry"
+            cmp -s "$source_dir/$name" "$target" || {
+                echo "Installed configuration differs: $target" >&2
+                exit 1
+            }
+        done
+        systemctl is-active --quiet uresourced.service
+        systemctl is-enabled --quiet dotfiles-iocost.service
+        systemctl is-active --quiet dotfiles-iocost.service
+        [[ $(sysctl -n vm.page-cluster) == 0 ]]
+        [[ $(sysctl -n vm.dirty_background_bytes) == 67108864 ]]
+        [[ $(sysctl -n vm.dirty_bytes) == 268435456 ]]
+        [[ $(sysctl -n vm.watermark_boost_factor) == 0 ]]
+        [[ $(sysctl -n vm.watermark_scale_factor) == 125 ]]
+        if [[ -r /sys/fs/cgroup/io.cost.qos ]]; then
+            grep -q 'enable=1' /sys/fs/cgroup/io.cost.qos
+        fi
+        echo 'Desktop responsiveness configuration matches and is active.'
+        exit 0
+        ;;
+esac
+
+for entry in "${files[@]}"; do
+    IFS=: read -r name target mode <<< "$entry"
+    [[ -r $source_dir/$name ]] || { echo "Cannot read $source_dir/$name" >&2; exit 1; }
+done
+if (( EUID != 0 )); then
+    exec sudo bash "$script" install
+fi
+
+installed=()
+for entry in "${files[@]}"; do
+    IFS=: read -r name target mode <<< "$entry"
+    if ! cmp -s "$source_dir/$name" "$target"; then
+        if [[ -e $target ]]; then
+            cp -a "$target" "$target.before-responsiveness-$(date +%Y%m%d-%H%M%S-%N)"
+        fi
+        install -D -o root -g root -m "$mode" "$source_dir/$name" "$target"
+        installed+=("$target")
+    fi
+done
+if (( ${#installed[@]} )) && command -v restorecon >/dev/null; then
+    restorecon "${installed[@]}"
+fi
+
+sysctl --load=/etc/sysctl.d/90-desktop-responsiveness.conf >/dev/null
+systemctl daemon-reload
+systemctl enable dotfiles-iocost.service
+systemctl restart dotfiles-iocost.service
+systemctl restart uresourced.service
+
+apply_cgroup_prio() {
+    local cgroup_path=$1 nice_val=$2 io_prio=${3:-}
+    local procs="/sys/fs/cgroup${cgroup_path}/cgroup.procs"
+    [[ -r $procs ]] || return 0
+    while read -r pid; do
+        [[ -n $pid ]] || continue
+        renice -n "$nice_val" -p "$pid" >/dev/null 2>&1 || true
+        if [[ -n $io_prio ]]; then
+            ionice -c 2 -n "$io_prio" -p "$pid" >/dev/null 2>&1 || true
+        fi
+    done < "$procs"
+}
+
+while read -r uid user _; do
+    [[ $uid =~ ^[0-9]+$ ]] || continue
+    (( uid >= 1000 )) || continue
+    mgr_pid=$(systemctl show --property=MainPID --value "user@${uid}.service" 2>/dev/null || true)
+    if [[ $mgr_pid =~ ^[0-9]+$ ]] && (( mgr_pid > 0 )); then
+        prlimit --pid "$mgr_pid" --nice=40:40 2>/dev/null || true
+    fi
+    systemctl --user -M "${user}@.host" daemon-reload 2>/dev/null || true
+
+    while read -r unit _; do
+        [[ -n $unit ]] || continue
+        cg=$(systemctl --user -M "${user}@.host" show --property=ControlGroup --value "$unit" 2>/dev/null || true)
+        [[ -n $cg ]] && apply_cgroup_prio "$cg" -15 0
+    done < <(systemctl --user -M "${user}@.host" list-units --type=service --state=running --no-legend 'wayland-wm@*.service' 2>/dev/null || true)
+
+    for pair in "dotfiles-hyprland-shell.service:-10:1" "dbus-broker.service:-10:"; do
+        IFS=: read -r unit nice_val io_prio <<< "$pair"
+        cg=$(systemctl --user -M "${user}@.host" show --property=ControlGroup --value "$unit" 2>/dev/null || true)
+        [[ -n $cg ]] && apply_cgroup_prio "$cg" "$nice_val" "$io_prio"
+    done
+done < <(loginctl list-users --no-legend 2>/dev/null || true)
+
+echo 'Desktop responsiveness limits, priorities, io.cost, and sysctl installed.'

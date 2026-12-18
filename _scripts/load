@@ -25,6 +25,9 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 # System sleep: install on the host, including when called from Distrobox.
 ./services/sleep/manage install
 
+# Desktop responsiveness: protect OS/session RAM, prioritize compositor/shell/GUI over containers, and tune VM/NVMe I/O.
+./services/responsiveness/manage install
+
 # LAN hostname resolution on this PC.
 ./services/mdns/manage install
 
