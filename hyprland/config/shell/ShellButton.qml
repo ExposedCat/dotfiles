@@ -31,7 +31,8 @@ Rectangle {
     radius: 12
     readonly property bool hovered: buttonHover.hovered
     color: selected ? theme.primaryContainer
-        : hovered || activeFocus ? theme.surfaceContainerHighest : "transparent"
+        : hovered || activeFocus ? theme.surfaceContainerHighest
+        : Qt.alpha(theme.surfaceContainerHighest, 0)
     opacity: enabled || pending ? 1 : 0.45
     scale: pointer.pressed ? 0.95 : 1
     Behavior on color { ColorAnimation { duration: 150 } }
