@@ -85,17 +85,23 @@ hl.bind("CTRL + ALT + left", function() workspaces.step(-1) end)
 hl.bind("CTRL + ALT + right", function() workspaces.step(1) end)
 hl.bind("SUPER + SHIFT + Page_Up", function() workspaces.step(-1, true) end)
 hl.bind("SUPER + SHIFT + Page_Down", function() workspaces.step(1, true) end)
+hl.bind("SUPER + CTRL + SHIFT + Page_Up", function() workspaces.step(-1, true, nil, true) end)
+hl.bind("SUPER + CTRL + SHIFT + Page_Down", function() workspaces.step(1, true, nil, true) end)
 hl.bind("CTRL + ALT + SHIFT + left", function() workspaces.step(-1, true) end)
 hl.bind("CTRL + ALT + SHIFT + right", function() workspaces.step(1, true) end)
+hl.bind("SUPER + CTRL + ALT + SHIFT + left", function() workspaces.step(-1, true, nil, true) end)
+hl.bind("SUPER + CTRL + ALT + SHIFT + right", function() workspaces.step(1, true, nil, true) end)
 
 -- Switch workspaces with mainMod + [1-9]
 -- Move active window to a workspace with mainMod + SHIFT + [0-9]
+-- Add CTRL to insert an empty workspace at the target position.
 for i = 1, 10 do
     local key = i % 10 -- 10 maps to key 0
     if key ~= 0 then
         hl.bind(mainMod .. " + " .. key, function() workspaces.select(i) end)
     end
     hl.bind(mainMod .. " + SHIFT + " .. key, function() workspaces.select(i, true) end)
+    hl.bind(mainMod .. " + CTRL + SHIFT + " .. key, function() workspaces.select(i, true, true) end)
 end
 
 -- Example special workspace (scratchpad)
@@ -107,6 +113,25 @@ hl.bind(mainMod .. " + SHIFT + S", hl.dsp.window.move({ workspace = "special:mag
 local openLogiDevices = { "ol-action-injector", "ol-action-injector-1" }
 local wheelSwitchPending = false
 local grabbedWindow
+local dragMoved = false
+local dragLastDir
+
+local modifierKeycodes = {
+    [37] = true, [105] = true,  -- Control_L / Control_R
+    [50] = true, [62] = true,   -- Shift_L / Shift_R
+    [64] = true, [108] = true,  -- Alt_L / Alt_R
+    [133] = true, [134] = true, -- Super_L / Super_R
+}
+
+local function isCtrlDown()
+    return hl.is_key_down(37) or hl.is_key_down(105)
+end
+
+local function clearGrabbed()
+    grabbedWindow = nil
+    dragMoved = false
+    dragLastDir = nil
+end
 
 local function windowBeingDragged()
     -- A tiled window becomes floating once the native move drag starts.
@@ -121,10 +146,14 @@ for direction, wheel in pairs({ [-1] = "mouse_up", [1] = "mouse_down" }) do
         workspaces.step(direction)
     end
 
-    local function moveWorkspace(window)
+    local function moveWorkspace(window, insert)
         local cursor = hl.get_cursor_pos()
         pill.cancel()
-        workspaces.step(direction, true, window)
+        if window and window == grabbedWindow then
+            dragMoved = true
+            dragLastDir = direction
+        end
+        workspaces.step(direction, true, window, insert)
         -- Moving and following a window can warp the cursor to its center.
         local current = hl.get_cursor_pos()
         if cursor and current and (cursor.x ~= current.x or cursor.y ~= current.y) then
@@ -132,45 +161,74 @@ for direction, wheel in pairs({ [-1] = "mouse_up", [1] = "mouse_down" }) do
         end
     end
 
-    local function switchWithWheel()
-        if wheelSwitchPending then return end
-        wheelSwitchPending = true
-        hl.timer(function() wheelSwitchPending = false end, { timeout = 300, type = "oneshot" })
+    local function switchOrMoveDragged(insert)
         local window = windowBeingDragged()
         if window then
-            moveWorkspace(window)
+            moveWorkspace(window, insert)
         else
             switchWorkspace()
         end
     end
 
-    hl.bind(mainMod .. " + " .. wheel, switchWithWheel, { device = { inclusive = false, list = openLogiDevices } })
+    local function switchWithWheel(insert)
+        if wheelSwitchPending then return end
+        wheelSwitchPending = true
+        hl.timer(function() wheelSwitchPending = false end, { timeout = 300, type = "oneshot" })
+        switchOrMoveDragged(insert)
+    end
+
+    hl.bind(mainMod .. " + " .. wheel, function() switchWithWheel(false) end, { device = { inclusive = false, list = openLogiDevices } })
+    hl.bind(mainMod .. " + CTRL + " .. wheel, function() switchWithWheel(true) end, { device = { inclusive = false, list = openLogiDevices } })
     hl.bind(wheel, switchWorkspace, { device = { list = openLogiDevices } })
-    hl.bind("SHIFT + " .. wheel, moveWorkspace, { device = { list = openLogiDevices } })
-    hl.bind(mainMod .. " + " .. wheel, function()
-        moveWorkspace(windowBeingDragged())
-    end, { device = { list = openLogiDevices } })
+    hl.bind("SHIFT + " .. wheel, function() moveWorkspace(nil, false) end, { device = { list = openLogiDevices } })
+    hl.bind("CTRL + SHIFT + " .. wheel, function() moveWorkspace(nil, true) end, { device = { list = openLogiDevices } })
+    hl.bind(mainMod .. " + " .. wheel, function() switchOrMoveDragged(false) end, { device = { list = openLogiDevices } })
+    hl.bind(mainMod .. " + CTRL + " .. wheel, function() switchOrMoveDragged(true) end, { device = { list = openLogiDevices } })
+end
+
+local function fullscreenAtCursor()
+    local monitor = hl.get_monitor_at_cursor()
+    local workspace = monitor and hl.get_active_workspace(monitor)
+    return workspace ~= nil and workspace.has_fullscreen
 end
 
 -- Move/resize windows with mainMod + LMB/RMB and dragging
 local function bindWindowMouse(button, action, movesWindow)
     local dragging, forwarded = false, false
-    hl.bind(mainMod .. " + " .. button, function()
+    local function onMouseBind()
         -- The native dispatcher calls this binding again on release.
         if dragging then
+            local window = grabbedWindow
+            local detachDir = dragMoved and dragLastDir or nil
+            local ctrlHeld = isCtrlDown()
             dragging = false
-            grabbedWindow = nil
+            clearGrabbed()
+            if movesWindow and window then
+                workspaces.finishCarryForWindow(window)
+            end
             hl.dispatch(action)
+            if movesWindow and ctrlHeld and detachDir and window and window.mapped then
+                workspaces.detachIntoNewWorkspace(window, detachDir)
+            end
             return
         end
         pill.cancel()
-        forwarded = pill.fullscreenPeekAtCursor()
+        forwarded = pill.fullscreenPeekAtCursor() or fullscreenAtCursor()
         if forwarded then return { pass_event = true } end
 
-        dragging = true
         local result = hl.dispatch(action)
-        grabbedWindow = movesWindow and result.ok and not result.pass_event and hl.get_active_window() or nil
-    end, { mouse = true })
+        if result.ok and not result.pass_event then
+            dragging = true
+            dragMoved = false
+            dragLastDir = nil
+            grabbedWindow = movesWindow and hl.get_active_window() or nil
+        end
+    end
+
+    hl.bind(mainMod .. " + " .. button, onMouseBind, { mouse = true })
+    if movesWindow then
+        hl.bind(mainMod .. " + CTRL + " .. button, onMouseBind, { mouse = true })
+    end
 
     -- Replay short windowed clicks without Super. A press already delivered to
     -- the fullscreen overlay gets its physical release, even if Super is up.
@@ -184,7 +242,16 @@ local function bindWindowMouse(button, action, movesWindow)
 end
 bindWindowMouse("mouse:272", hl.dsp.window.drag(), true)
 bindWindowMouse("mouse:273", hl.dsp.window.resize(), false)
-hl.on("input.keyboard.key", function() grabbedWindow = nil end)
+hl.on("input.keyboard.key", function(code, _, state)
+    if state == 1 and not modifierKeycodes[code] then
+        clearGrabbed()
+    end
+end)
+for _, event in ipairs({ "window.close", "window.destroy" }) do
+    hl.on(event, function(window)
+        if grabbedWindow == window then clearGrabbed() end
+    end)
+end
 
 -- Audio and external-monitor brightness (DDC/CI on the focused display).
 hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })

@@ -126,12 +126,7 @@ local function updateNearestEmpty()
     for selector, rule in pairs(emptyRules) do rule:set_enabled(selector == nearestEmpty) end
 end
 
-local function isGame(window)
-    for _, name in ipairs(window.tags or {}) do
-        if name == tag or name == tag .. "*" then return true end
-    end
-    return false
-end
+local isGame = workspaces.isGame
 
 -- Native Linux games and Wayland-native Proton windows have no steam_app_* class.
 -- Steam and Raesir export SteamGameId or SteamAppId to launched processes.
@@ -225,6 +220,77 @@ hl.on("window.open", function(window)
     end
     refresh()
 end)
+-- XWayland exposes stacked monitors side-by-side in XRandR, so a floating
+-- Wine/Proton window can send a ConfigureRequest that lands completely outside
+-- every Wayland monitor. Pull completely off-screen floating windows back in.
+local offscreenTimers = {}
+
+local function clearOffscreenTimer(address)
+    local timer = address and offscreenTimers[address]
+    if timer then
+        offscreenTimers[address] = nil
+        timer:set_enabled(false)
+    end
+end
+
+local function monitorRect(monitor)
+    local mode = monitor and monitor.mode
+    if not monitor or not monitor.enabled or not mode then return nil end
+    local scale = monitor.scale or 1
+    if scale <= 0 then scale = 1 end
+    local width, height = mode.width / scale, mode.height / scale
+    if monitor.transform == 1 or monitor.transform == 3
+        or monitor.transform == 5 or monitor.transform == 7 then
+        width, height = height, width
+    end
+    return monitor.x, monitor.y, width, height
+end
+
+local function isCompletelyOffscreen(window)
+    local at, size = window.at, window.size
+    if not at or not size or size.x <= 0 or size.y <= 0 then return false end
+    local x1, y1 = at.x, at.y
+    local x2, y2 = x1 + size.x, y1 + size.y
+    for _, monitor in ipairs(hl.get_monitors()) do
+        local mx, my, mw, mh = monitorRect(monitor)
+        if mx and x2 > mx and x1 < mx + mw and y2 > my and y1 < my + mh then
+            return false
+        end
+    end
+    return true
+end
+
+local function rescueOffscreen(window)
+    if not window or not window.mapped or not window.floating or (window.fullscreen or 0) ~= 0 then
+        return
+    end
+    if not window.workspace or window.workspace.special then return end
+    if not isCompletelyOffscreen(window) then return end
+    local monitor = window.monitor or hl.get_active_monitor()
+    local mx, my, mw, mh = monitorRect(monitor)
+    if not mx then return end
+    local width = math.min(window.size.x, mw)
+    local height = math.min(window.size.y, mh)
+    local x = math.floor(mx + (mw - width) / 2)
+    local y = math.floor(my + (mh - height) / 2)
+    hl.dispatch(hl.dsp.window.move({ window = window, x = x, y = y, relative = false }))
+end
+
+local function watchOffscreen(window)
+    if not window or not window.mapped then return end
+    rescueOffscreen(window)
+    if not os.getenv("WAYLAND_DISPLAY") or not window.address or not window.floating
+        or (window.fullscreen or 0) ~= 0 or not window.xwayland then
+        return
+    end
+    local address = window.address
+    clearOffscreenTimer(address)
+    offscreenTimers[address] = hl.timer(function()
+        offscreenTimers[address] = nil
+        rescueOffscreen(window)
+    end, { timeout = 150, type = "oneshot" })
+end
+
 hl.on("window.fullscreen", function(window)
     if window and startupGuards[window.address] and (window.fullscreen or 0) == 0 then
         clearGuard(window.address)
@@ -232,21 +298,34 @@ hl.on("window.fullscreen", function(window)
             hl.dispatch(hl.dsp.window.fullscreen({ window = window, mode = "fullscreen", action = "set" }))
         end
     end
+    watchOffscreen(window)
     refresh()
 end)
+hl.on("window.update_state", watchOffscreen)
 hl.on("window.close", function(window)
-    if window then clearGuard(window.address) end
+    if window then
+        clearGuard(window.address)
+        clearOffscreenTimer(window.address)
+    end
     refresh(window)
 end)
 hl.on("window.destroy", function(window)
-    if window then clearGuard(window.address) end
+    if window then
+        clearGuard(window.address)
+        clearOffscreenTimer(window.address)
+    end
     refresh()
 end)
 hl.on("config.unload", function()
     for address in pairs(startupGuards) do clearGuard(address) end
+    for address in pairs(offscreenTimers) do clearOffscreenTimer(address) end
+end)
+hl.on("window.move_to_workspace", function(window)
+    watchOffscreen(window)
+    refresh()
 end)
 for _, event in ipairs({
-    "window.move_to_workspace", "workspace.created", "workspace.removed",
+    "workspace.created", "workspace.removed",
 }) do
     hl.on(event, function() refresh() end)
 end
@@ -261,5 +340,6 @@ for _, window in ipairs(hl.get_windows()) do
         and window.class ~= "gamescope" then
         tagClass(window.class, true)
     end
+    rescueOffscreen(window)
 end
 refresh()

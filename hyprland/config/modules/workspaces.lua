@@ -5,6 +5,7 @@ local rules = {}
 local pending = false
 local listeners = {}
 local carried = {}
+local lastMoveDir = {}
 local slideSpeed = 2.2
 local carryTimeout = math.ceil(slideSpeed * 100) + 30
 
@@ -148,6 +149,26 @@ function M.onChange(listener)
     table.insert(listeners, listener)
 end
 
+function M.isGame(window)
+    for _, name in ipairs(window.tags or {}) do
+        if name == "game" or name == "game*" then return true end
+    end
+    return false
+end
+
+local isGame = M.isGame
+
+local function hasFullscreenGame(workspace)
+    if not workspace or not workspace.has_fullscreen then return false end
+    for _, candidate in ipairs(hl.get_windows()) do
+        if candidate.mapped and candidate.workspace == workspace
+            and (candidate.fullscreen or 0) ~= 0 and isGame(candidate) then
+            return true
+        end
+    end
+    return false
+end
+
 local function finishCarry(monitor)
     local carry = carried[monitor]
     if not carry then return end
@@ -156,15 +177,86 @@ local function finishCarry(monitor)
     local window = carry.window
     if not window.mapped then return end
     local destination = carry.restoreWorkspace and carry.destination or window.workspace
-    if window.floating and window.pinned then
+    if window.pinned then
         hl.dispatch(hl.dsp.window.pin({ window = window, action = "unset" }))
     end
-    if destination and destination.id and window.workspace ~= destination then
+    if destination and destination.id and (not window.workspace or window.workspace.id ~= destination.id) then
         hl.dispatch(hl.dsp.window.move({ window = window, workspace = destination.id, follow = false }))
     end
     if carry.retile and window.floating then
         hl.dispatch(hl.dsp.window.float({ window = window, action = "unset" }))
     end
+end
+
+local function finishCarryForWindow(window, skipMonitor)
+    for monitor, carry in pairs(carried) do
+        if monitor ~= skipMonitor and carry.window == window then
+            finishCarry(monitor)
+        end
+    end
+end
+
+M.finishCarryForWindow = finishCarryForWindow
+
+local function createInsertWorkspace(monitor, workspaces, insertIdx)
+    local used = {}
+    for _, workspace in ipairs(hl.get_workspaces()) do
+        if workspace.id then used[workspace.id] = true end
+    end
+    for id, spec in pairs(rules) do
+        if spec.enabled then used[id] = true end
+    end
+
+    local leftId = (insertIdx > 1 and workspaces[insertIdx - 1].id) or 0
+    local rightWs = workspaces[insertIdx]
+    local newId
+    if not rightWs then
+        newId = leftId + 1
+        while used[newId] do newId = newId + 1 end
+    else
+        for id = leftId + 1, rightWs.id - 1 do
+            if not used[id] then
+                newId = id
+                break
+            end
+        end
+        if not newId then
+            local hole = rightWs.id + 1
+            while used[hole] do hole = hole + 1 end
+            for j = #workspaces, insertIdx, -1 do
+                local ws = workspaces[j]
+                local id = ws.id
+                if id < hole then
+                    if rules[id] then
+                        rules[id].rule:set_enabled(false)
+                        rules[id] = nil
+                    end
+                    hl.dispatch(hl.dsp.workspace.change_id({ workspace = id, id = hole }))
+                    used[hole], used[id] = true, nil
+                    hole = id
+                end
+            end
+            newId = hole
+        end
+    end
+
+    if rules[newId] then
+        rules[newId].rule:set_enabled(false)
+    end
+    rules[newId] = {
+        monitor = monitor.name,
+        persistent = true,
+        enabled = true,
+        rule = hl.workspace_rule({
+            workspace = tostring(newId),
+            monitor = monitor.name,
+            persistent = true,
+        }),
+    }
+    for _, ws in ipairs(M.list(monitor)) do
+        if ws.id == newId then return ws end
+    end
+    return { id = newId, monitor = monitor, has_fullscreen = false, windows = 0 }
 end
 
 local function moveWithShortSlide(window, workspace)
@@ -173,11 +265,17 @@ local function moveWithShortSlide(window, workspace)
     local x = window.at.x - monitor.x
     local visible = math.max(0, math.min(width, x + window.size.x) - math.max(0, x))
     local percent = math.max(1, math.min(25, math.floor(100 * visible / (3 * width))))
+    local prevFullscreen = window.fullscreen or 0
     local dispatch = hl.dsp.window.move({ workspace = workspace.id, window = window })
     setWorkspaceSlide(string.format("slide %d%%", percent))
     local ok, result = pcall(hl.dispatch, dispatch)
     setWorkspaceSlide("slide")
     if not ok then error(result, 0) end
+    if prevFullscreen ~= 0 and window.mapped and (window.fullscreen or 0) == 0
+        and window.workspace and window.workspace.id == workspace.id then
+        local mode = prevFullscreen == 1 and "maximized" or "fullscreen"
+        hl.dispatch(hl.dsp.window.fullscreen({ window = window, mode = mode, action = "set" }))
+    end
 end
 
 local function target(workspace, move, window)
@@ -190,16 +288,23 @@ local function target(workspace, move, window)
     end
 
     window = window or hl.get_active_window()
-    if not window or not window.mapped or window.workspace == workspace then return end
+    if not window or not window.mapped or (window.workspace and window.workspace.id == workspace.id) then return end
+    if hasFullscreenGame(workspace) and not isGame(window) then
+        finishCarry(monitor)
+        return
+    end
+    finishCarryForWindow(window, monitor)
     local carry = carried[monitor]
     if carry and (carry.window ~= window or carry.restoreWorkspace) then
         finishCarry(monitor)
         carry = nil
     end
-    -- Preserve fullscreen, special-workspace and group behavior when pinning
-    -- would affect the layout or open the window on another output.
-    if window.fullscreen ~= 0 or window.group or window.monitor ~= workspace.monitor
-        or not window.workspace or window.workspace.special then
+    -- Preserve fullscreen, game, special-workspace and group behavior when
+    -- pinning/floating would disrupt the layout or trigger XWayland relayout.
+    if window.fullscreen ~= 0 or isGame(window) or window.group
+        or window.monitor ~= workspace.monitor
+        or not window.workspace or window.workspace.special
+        or workspace.has_fullscreen then
         finishCarry(monitor)
         moveWithShortSlide(window, workspace)
         return
@@ -218,7 +323,7 @@ local function target(workspace, move, window)
             local position, size = window.at, window.size
             hl.dispatch(hl.dsp.window.float({ window = window, action = "set" }))
             hl.dispatch(hl.dsp.window.resize({ window = window, x = size.x, y = size.y }))
-            hl.dispatch(hl.dsp.window.move({ window = window, x = position.x, y = position.y }))
+            hl.dispatch(hl.dsp.window.move({ window = window, x = position.x, y = position.y, relative = false }))
         end
         hl.dispatch(hl.dsp.window.pin({ window = window, action = "set" }))
         if not window.pinned then
@@ -231,35 +336,138 @@ local function target(workspace, move, window)
         carry.timer:set_timeout(carryTimeout)
     end
     hl.dispatch(dispatch)
-    if window.workspace ~= workspace then finishCarry(monitor) end
+    if not window.workspace or window.workspace.id ~= workspace.id then
+        finishCarry(monitor)
+    else
+        carry.destination = window.workspace
+    end
 end
 
-function M.step(direction, move, window)
-    local monitor = hl.get_active_monitor()
-    if not monitor or not monitor.active_workspace then return end
+local function insertIndexForMove(workspaces, currentIdx, targetIdx, direction)
+    local adjacentSolo = (targetIdx == currentIdx + direction)
+        and workspaces[currentIdx]
+        and workspaces[currentIdx].windows <= 1
+    if adjacentSolo then
+        return direction > 0 and (targetIdx + 1) or targetIdx
+    end
+    return direction > 0 and targetIdx or (targetIdx + 1)
+end
+
+function M.detachIntoNewWorkspace(window, direction)
+    if not window or not window.mapped or not window.workspace or window.workspace.special then return end
+    local ws = window.workspace
+    local monitor = ws.monitor
+    if not monitor or ws.windows <= 1 then return end
+    local dir = direction or lastMoveDir[monitor.name] or 1
     local workspaces = M.list(monitor)
-    for index, workspace in ipairs(workspaces) do
-        if workspace.id == monitor.active_workspace.id then
-            target(workspaces[index + direction], move, window)
+    for index, candidate in ipairs(workspaces) do
+        if candidate.id == ws.id then
+            local insertIdx = dir > 0 and index or (index + 1)
+            local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
+            target(inserted, true, window)
+            schedule()
             return
         end
     end
 end
 
-function M.select(index, move)
-    target(M.list(hl.get_active_monitor())[index], move)
+function M.step(direction, move, window, insert)
+    local monitor = hl.get_active_monitor()
+    if not monitor or not monitor.active_workspace then return end
+    local workspaces = M.list(monitor)
+    for index, workspace in ipairs(workspaces) do
+        if workspace.id == monitor.active_workspace.id then
+            local nextIndex = index + direction
+            if move then
+                local moving = window or hl.get_active_window()
+                if not moving or not moving.mapped then return end
+                lastMoveDir[monitor.name] = direction
+                if insert then
+                    local candidate = workspaces[nextIndex]
+                    if not candidate then return end
+                    if candidate.windows == 0 then
+                        target(candidate, true, moving)
+                    else
+                        local insertIdx = insertIndexForMove(workspaces, index, nextIndex, direction)
+                        local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
+                        target(inserted, true, moving)
+                        schedule()
+                    end
+                    return
+                end
+                local ownWorkspace = (moving.fullscreen or 0) ~= 0 or isGame(moving)
+                while workspaces[nextIndex] do
+                    local candidate = workspaces[nextIndex]
+                    local blocked = ownWorkspace and candidate.windows > 0
+                        or (not ownWorkspace and candidate.has_fullscreen)
+                    if not blocked then break end
+                    nextIndex = nextIndex + direction
+                end
+            end
+            target(workspaces[nextIndex], move, window)
+            return
+        end
+    end
+end
+
+function M.select(index, move, insert)
+    local monitor = hl.get_active_monitor()
+    if not monitor or not monitor.active_workspace then return end
+    local workspaces = M.list(monitor)
+    local dest = workspaces[index]
+    if not dest then return end
+    if not move then
+        target(dest, false)
+        return
+    end
+    local currentIdx
+    for i, ws in ipairs(workspaces) do
+        if ws.id == monitor.active_workspace.id then
+            currentIdx = i
+            break
+        end
+    end
+    if currentIdx and currentIdx ~= index then
+        lastMoveDir[monitor.name] = index > currentIdx and 1 or -1
+    end
+    if not insert then
+        target(dest, true)
+        return
+    end
+    local moving = hl.get_active_window()
+    if not moving or not moving.mapped then return end
+    if not currentIdx or currentIdx == index then
+        M.detachIntoNewWorkspace(moving, lastMoveDir[monitor.name] or 1)
+        return
+    end
+    if dest.windows == 0 then
+        target(dest, true, moving)
+        return
+    end
+    local direction = index > currentIdx and 1 or -1
+    local insertIdx = insertIndexForMove(workspaces, currentIdx, index, direction)
+    local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
+    target(inserted, true, moving)
+    schedule()
 end
 
 hl.on("workspace.active", function(workspace)
     schedule()
     local carry = workspace.monitor and carried[workspace.monitor.name]
-    if carry and carry.timer and carry.destination ~= workspace then
+    if carry and carry.timer and (not carry.destination or carry.destination.id ~= workspace.id) then
         -- The compositor also carries pins during switches from gestures or
         -- other applications. Restore this window after that switch returns.
-        carry.restoreWorkspace = carry.window.pinned and carry.window.workspace == workspace
+        carry.restoreWorkspace = carry.window.pinned and carry.window.workspace and carry.window.workspace.id == workspace.id
         carry.timer:set_timeout(1)
     end
 end)
+
+for _, event in ipairs({ "window.close", "window.destroy" }) do
+    hl.on(event, function(window)
+        if window then finishCarryForWindow(window) end
+        schedule()
+    end)
+end
 
 hl.on("config.unload", function()
     for monitor in pairs(carried) do finishCarry(monitor) end
@@ -268,8 +476,8 @@ end)
 for _, event in ipairs({
     "hyprland.start", "config.reloaded", "monitor.added", "monitor.removed",
     "workspace.created", "workspace.removed",
-    "workspace.move_to_monitor", "window.open", "window.close",
-    "window.destroy", "window.move_to_workspace",
+    "workspace.move_to_monitor", "window.open",
+    "window.move_to_workspace",
 }) do
     hl.on(event, schedule)
 end
