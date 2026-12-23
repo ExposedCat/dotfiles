@@ -89,6 +89,31 @@ ShellTheme {
     readonly property color weatherAccent: "#f5efed"
     readonly property color weatherCondition: "#d8d0ce"
 
+    function weatherBadgeStyle(symbol): var {
+        switch (symbol) {
+        case "sun":
+            return {shape: "sunny12", fill: "#f0cfa8", ink: "#3d2610", radial: true, offsetY: 0};
+        case "cloud-sun":
+            return {shape: "cookie8", fill: "#ecd2bd", ink: "#3d2817", radial: true, offsetY: 0};
+        case "moon":
+        case "cloud-moon":
+            return {shape: "squircle", fill: "#d8c5e3", ink: "#2f1f3a", radial: false, offsetY: 0};
+        case "cloud":
+        case "cloud-fog":
+            return {shape: "clover4", fill: "#cfc8ce", ink: "#2d292e", radial: false, offsetY: 0};
+        case "cloud-rain":
+        case "cloud-drizzle":
+        case "cloud-hail":
+            return {shape: "drop", fill: "#b9d2eb", ink: "#162d45", radial: false, offsetY: 0.06};
+        case "cloud-snow":
+            return {shape: "flower6", fill: "#dce6f2", ink: "#1b2f45", radial: true, offsetY: 0};
+        case "cloud-lightning":
+            return {shape: "burst8", fill: "#eba8ad", ink: "#45181e", radial: true, offsetY: 0};
+        default:
+            return {shape: "cookie8", fill: weatherBadge, ink: weatherBadgeInk, radial: true, offsetY: 0};
+        }
+    }
+
     function weatherIconColor(name): color {
         if (name.includes("-night")) return "#e8c6d2";
         if (name.includes("clear") || name.includes("few-clouds")) return "#f2d5b3";

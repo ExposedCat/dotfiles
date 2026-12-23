@@ -372,19 +372,21 @@ Flickable {
                             }
 
                             Item {
+                                readonly property var badge: root.theme.weatherBadgeStyle(root.weather.day.symbol)
                                 Layout.preferredWidth: 96
                                 Layout.preferredHeight: 96
                                 Layout.alignment: Qt.AlignVCenter
                                 ExpressiveShape {
                                     anchors.fill: parent
-                                    variant: "sunny12"
-                                    color: root.theme.weatherBadge
+                                    variant: parent.badge.shape
+                                    color: parent.badge.fill
                                 }
                                 ShellIcon {
                                     anchors.centerIn: parent
+                                    anchors.verticalCenterOffset: Math.round(parent.height * parent.badge.offsetY)
                                     width: 44; height: 44
                                     name: root.weather.day.symbol
-                                    tint: root.theme.weatherBadgeInk
+                                    tint: parent.badge.ink
                                 }
                             }
                         }

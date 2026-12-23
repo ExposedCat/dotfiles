@@ -69,19 +69,23 @@ Item {
                 height: Math.max(50, implicitHeight)
                 spacing: 10
                 Item {
+                    readonly property var badge: root.theme.weatherBadgeStyle(root.shell.weather.day.symbol)
                     Layout.preferredWidth: 50; Layout.preferredHeight: 50
                     ExpressiveShape {
                         anchors.fill: parent
-                        variant: "sunny12"
-                        color: root.theme.weatherBadge
-                        rotation: weatherTile.hovered ? 20 : 0
+                        variant: parent.badge.shape
+                        color: parent.badge.fill
+                        rotation: weatherTile.hovered ? (parent.badge.radial ? 20 : 0) : 0
+                        scale: weatherTile.hovered && !parent.badge.radial ? 1.07 : 1
                         Behavior on rotation { NumberAnimation { duration: 360; easing.type: Easing.OutBack } }
+                        Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
                     }
                     ShellIcon {
                         anchors.centerIn: parent
+                        anchors.verticalCenterOffset: Math.round(parent.height * parent.badge.offsetY)
                         width: 24; height: 24
                         name: root.shell.weather.day.symbol
-                        tint: root.theme.weatherBadgeInk
+                        tint: parent.badge.ink
                     }
                 }
                 Text {
