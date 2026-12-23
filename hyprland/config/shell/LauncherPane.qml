@@ -30,12 +30,8 @@ ColumnLayout {
     signal dragStarted(real x, real y)
     signal dragMoved(real x, real y)
     signal dragFinished()
-    readonly property Item emberTarget: {
-        const row = list.currentItem;
-        return selectionExplicit && row && row.y + row.height > list.contentY && row.y < list.contentY + list.height
-            ? row.emberSlot : caretSlot;
-    }
-    spacing: 4
+    spacing: 10
+
     function combine() {
         const rows = [], seen = {};
         function append(row) { if (!seen[row.id]) { rows.push(row); seen[row.id] = true; } }
@@ -96,18 +92,20 @@ ColumnLayout {
         choose(Math.max(0, Math.min(list.currentIndex + delta, list.count - 1)));
     }
     Component.onCompleted: activate()
+
     TextField {
         id: search; objectName: "pillSearch"
-        Layout.fillWidth: true; implicitHeight: 36; focus: true
+        Layout.fillWidth: true; implicitHeight: 48; focus: true
         font: root.theme.textFont
         color: root.theme.text
         placeholderText: "Search"; placeholderTextColor: root.theme.secondary
-        leftPadding: 50; rightPadding: 60; selectByMouse: true
-        cursorVisible: !root.shell.emberEnabled
-        background: Item {}
+        leftPadding: 48; rightPadding: 58; selectByMouse: true
+        background: Rectangle {
+            radius: 24
+            color: root.theme.surfaceContainerHighest
+        }
         onPressed: root.selectionExplicit = false
-        ShellIcon { x: 13; y: Math.round((parent.height - height) / 2); name: "search"; width: 24; height: 24; opacity: 0.8 }
-        EmberSlot { id: caretSlot; shell: root.shell; x: search.cursorRectangle.x; y: search.cursorRectangle.y; width: 3; height: search.cursorRectangle.height || 19; shapeRadius: 1.5; caret: true }
+        ShellIcon { x: 14; y: Math.round((parent.height - height) / 2); name: "search"; tint: root.theme.primary; width: 22; height: 22 }
         onTextChanged: {
             root.selectedId = ""; root.selectionExplicit = false;
             providers.search(text); Qt.callLater(root.maintainSelection);
@@ -139,9 +137,9 @@ ColumnLayout {
         }
         Item {
             id: dragHandle; objectName: "launcherDragHandle"
-            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+            anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
             width: 26; height: 36; z: 2
-            ShellIcon { anchors.centerIn: parent; name: "grip-vertical"; width: 20; height: 20; opacity: grip.containsMouse ? 1 : 0.6 }
+            ShellIcon { anchors.centerIn: parent; name: "grip-vertical"; width: 18; height: 18; opacity: grip.containsMouse ? 1 : 0.55 }
             MouseArea {
                 id: grip; anchors.fill: parent; hoverEnabled: true
                 cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
@@ -155,13 +153,13 @@ ColumnLayout {
             Accessible.name: "Move launcher"
         }
     }
+
     ListView {
         id: list; objectName: "pillApps"
-        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 2
+        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 3
         bottomMargin: providers.actionError ? 0 : root.scrollBottomPadding
         model: root.results; currentIndex: count ? 0 : -1
         boundsBehavior: Flickable.StopAtBounds
-        // Use ListView's animated tracking while the shared dot draws the highlight.
         highlight: Item {}
         highlightMoveDuration: 150
         highlightMoveVelocity: -1
@@ -172,8 +170,9 @@ ColumnLayout {
         }
         delegate: LauncherResult {
             theme: root.theme; width: list.width
-            emberShell: root.shell
             selected: ListView.isCurrentItem
+            isFirst: index === 0
+            isLast: index === list.count - 1
             favorite: providers.isFavorite(modelData)
             canReuseValue: root.canReuseResult(modelData)
             onReuseRequested: root.replaceQuery(modelData.value)
@@ -192,6 +191,7 @@ ColumnLayout {
             color: root.theme.secondary; font: root.theme.textFont
         }
     }
+
     Text {
         Layout.fillWidth: true
         Layout.bottomMargin: root.scrollBottomPadding

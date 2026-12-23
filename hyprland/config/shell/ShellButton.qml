@@ -13,8 +13,6 @@ Rectangle {
     property bool selected: false
     property bool danger: false
     property bool indicator: false
-    property var emberShell: null
-    property alias emberSlot: emberSlot
     property alias mouseButtons: pointer.acceptedButtons
     signal clicked(int button)
     signal scrolled(real delta)
@@ -30,17 +28,15 @@ Rectangle {
     property bool elideText: false
     implicitWidth: content.implicitWidth + 22
     implicitHeight: 36
-    radius: 8
+    radius: 12
     readonly property bool hovered: buttonHover.hovered
-    color: selected ? theme.surface : "transparent"
+    color: selected ? theme.primaryContainer
+        : hovered || activeFocus ? theme.surfaceContainerHighest : "transparent"
     opacity: enabled || pending ? 1 : 0.45
-    EmberControl {
-        id: emberSlot
-        control: root
-        shell: root.emberShell
-        anchors.fill: parent
-        shapeRadius: root.radius
-    }
+    scale: pointer.pressed ? 0.95 : 1
+    Behavior on color { ColorAnimation { duration: 150 } }
+    Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.15 } }
+    Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
     RowLayout {
         id: content
         anchors.centerIn: parent

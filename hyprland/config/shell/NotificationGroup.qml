@@ -7,7 +7,6 @@ Item {
     required property var theme
     required property var store
     required property var group
-    property var emberShell: null
     property int cardRevision: 0
     property var cardData: ({})
     property bool expanded: false
@@ -122,7 +121,7 @@ Item {
                     groupOffset: index === root.frontIndex || landingUnderlay ? -y * (1 - root.unfold) : 0
                     onRetired: root.retireCard(entryId)
                     theme: root.theme; store: root.store; entry: root.cardData[entryId]
-                    inCenter: true; emberShell: root.emberShell
+                    inCenter: true
                     Component.onCompleted: {
                         if (root.geometryReady) { arrival = 0; memberEntrance.start(); }
                     }

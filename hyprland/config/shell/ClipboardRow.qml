@@ -11,8 +11,6 @@ ClippingRectangle {
     required property string helper
     required property bool fixture
     required property bool stillImage
-    required property Item focusEmber
-    readonly property alias emberSlot: focusSlot
     property bool previewVisible: false
     property bool remotePreviewRequested: false
     property bool selected: false
@@ -20,29 +18,26 @@ ClippingRectangle {
     readonly property string kind: modelData.kind
     readonly property bool remote: kind === "remote-image"
     readonly property bool mediaOutline: stillImage || kind === "video"
-    readonly property bool staticFocus: selected && !focusSlot.occupied
     readonly property bool hasSource: stillImage && !!modelData.source
     readonly property bool previewable: remote || !!modelData.mime && (stillImage || kind === "video")
     signal activated()
 
-    radius: 10
+    radius: 14
     implicitHeight: richText.item?.implicitHeight ?? 44
     clip: true
-    color: staticFocus && !mediaOutline ? Qt.tint(theme.background, Qt.alpha(theme.focusColor, 0.42))
-        : pointer.containsMouse ? Qt.tint(theme.background, theme.overviewButtonHover) : theme.background
+    color: selected && !mediaOutline ? theme.primaryContainer
+        : pointer.containsMouse ? theme.surfaceContainerHighest : theme.surfaceContainerHigh
     Accessible.role: Accessible.Button
     Accessible.name: modelData.preview || "Formatted text"
     Accessible.onPressAction: activated()
 
-    EmberSlot {
-        id: focusSlot
-        shell: null
-        ember: root.focusEmber
+    Rectangle {
         anchors.fill: parent
-        z: root.mediaOutline ? 1 : 0
-        shapeRadius: root.radius
-        shapeOpacity: root.mediaOutline ? 1 : 0.42
-        shapeBorderWidth: root.mediaOutline ? 3 : 0
+        z: 1
+        radius: root.radius
+        color: "transparent"
+        border.width: root.selected && root.mediaOutline ? 3 : 0
+        border.color: root.theme.primary
     }
 
     Process {
@@ -164,15 +159,6 @@ ClippingRectangle {
                 elide: Text.ElideRight
             }
         }
-    }
-    Rectangle {
-        anchors.fill: parent
-        radius: root.radius
-        color: "transparent"
-        visible: !root.mediaOutline || !focusSlot.occupied
-        border.color: root.staticFocus && root.mediaOutline
-            ? root.theme.focusColor : Qt.alpha(root.theme.border, 0.20)
-        border.width: root.staticFocus && root.mediaOutline ? focusSlot.shapeBorderWidth : 1
     }
     MouseArea {
         id: pointer

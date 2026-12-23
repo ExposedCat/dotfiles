@@ -9,9 +9,6 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: root.radius
-        gradient: Gradient {
-            GradientStop { position: 0; color: root.theme.glassTop }
-            GradientStop { position: 1; color: root.theme.glassBottom }
-        }
+        color: root.theme.sheetSurface
     }
 }

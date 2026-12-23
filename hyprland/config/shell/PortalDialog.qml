@@ -5,9 +5,6 @@ import QtQuick.Layouts
 Item {
     id: root
     required property var theme
-    property Item sharedEmber: null
-    readonly property Item controlEmber: sharedEmber || dialogEmber
-    readonly property Item emberTarget: sharing ? tabs.selectedSlot : permission ? null : appPicker.emberTarget
     property var requestData: ({kind: "apps", apps: []})
     property bool submitting: false
     property string error: ""
@@ -98,7 +95,6 @@ Item {
                     {id: "workspace", name: "Workspaces"}
                 ]
                 readonly property int index: options.findIndex(option => option.id === root.tab)
-                readonly property Item selectedSlot: tabRow.children.find(control => control.chosen)?.emberSlot || null
                 activeFocusOnTab: true
                 Accessible.role: Accessible.PageTabList
                 Accessible.name: "Sharing sources"
@@ -119,7 +115,6 @@ Item {
                         Item {
                             id: tabControl
                             required property var modelData
-                            property alias emberSlot: tabSlot
                             readonly property bool chosen: root.tab === modelData.id
                             readonly property color ink: chosen || tabHover.hovered ? portalTheme.overviewInk : portalTheme.overviewSecondary
                             Layout.fillWidth: true
@@ -140,16 +135,10 @@ Item {
                                 color: tabControl.ink
                             }
                             Rectangle {
-                                anchors.fill: tabSlot
-                                radius: tabSlot.shapeRadius
-                                color: portalTheme.overviewAccent
-                                visible: tabControl.chosen && !tabSlot.occupied
-                            }
-                            EmberSlot {
-                                id: tabSlot
-                                shell: null; ember: root.controlEmber
                                 anchors { left: tabLabel.left; right: tabLabel.right; bottom: parent.bottom }
-                                height: 3; shapeRadius: 1.5
+                                height: 3; radius: 1.5
+                                color: portalTheme.primary
+                                visible: tabControl.chosen
                             }
                             HoverHandler { id: tabHover }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { tabs.forceActiveFocus(); root.setTab(tabControl.modelData.id); } }
@@ -164,7 +153,6 @@ Item {
             visible: !root.permission && !root.sharing
             Layout.fillWidth: true; Layout.fillHeight: true
             theme: portalTheme; applications: root.requestData.apps || []; filename: root.requestData.filename || ""
-            focusEmber: root.controlEmber
             onSelectedIdChanged: root.selected = selectedId
             onAccepted: identity => { root.selected = identity; root.decide(0) }
         }
@@ -233,7 +221,7 @@ Item {
                     border.color: portalTheme.focusColor
                     Behavior on border.color { ColorAnimation { duration: 120 } }
                 }
-                Rectangle { visible: sourceCard.chosen; x: 0; y: sourcePreview.height + 4; width: parent.width; height: sourceName.height + 8; radius: 10; color: "#70cc7855" }
+                Rectangle { visible: sourceCard.chosen; x: 0; y: sourcePreview.height + 4; width: parent.width; height: sourceName.height + 8; radius: 12; color: portalTheme.primaryContainer }
                 Text { id: sourceName; objectName: "shareSourceName"; anchors { left: parent.left; right: parent.right; top: sourcePreview.bottom; leftMargin: 8; rightMargin: 8; topMargin: 8 } wrapMode: Text.Wrap; maximumLineCount: 2; text: sourceCard.modelData.name; textFormat: Text.PlainText; color: sourceCard.chosen ? portalTheme.text : portalTheme.secondary; font.family: portalTheme.fontFamily; font.weight: portalTheme.fontWeight; font.pixelSize: portalTheme.bodySize; elide: Text.ElideRight }
                 MouseArea { id: sourcePointer; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { sourceCard.forceActiveFocus(); root.choose(sourceCard.modelData.id); } }
             }
@@ -268,12 +256,5 @@ Item {
             PortalButton { id: cancel; visible: !root.sharing; theme: portalTheme; text: root.permission ? root.requestData.denyLabel || "Deny" : "Cancel"; enabled: !root.submitting; onClicked: root.decide(1) }
             PortalButton { theme: portalTheme; text: root.sharing ? "Share" : root.permission ? root.requestData.grantLabel || "Allow" : "Open"; primary: true; enabled: root.canAccept && !root.submitting; onClicked: root.decide(0) }
         }
-    }
-    Ember {
-        id: dialogEmber
-        anchors.fill: parent; z: 2
-        color: portalTheme.focusColor
-        restingTarget: root.sharedEmber ? null : root.emberTarget
-        active: !root.sharedEmber && root.enabled && !!target
     }
 }

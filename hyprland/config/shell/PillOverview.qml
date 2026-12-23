@@ -10,32 +10,15 @@ Item {
     signal panelRequested(string name)
     signal trayMenuRequested(var trayItem, Item trayAnchor)
 
-    readonly property Item workspaceSlot: workspaceWidget.emberSlot
-    readonly property real actionsHeight: controlsSurface.height
+    readonly property real actionsHeight: controlGrid.implicitHeight
     readonly property int gap: theme.overviewGap
-    readonly property int footerSpacing: 6
-    readonly property int footerHeight: 42
+    readonly property int footerSpacing: 14
+    readonly property int footerHeight: 38
     readonly property int controlSize: theme.overviewControlSize
-    readonly property int controlPadding: theme.overviewControlPadding
-    readonly property int trayIconWidth: 42
-    readonly property var weatherIcons: ({
-        "weather-clear-symbolic": "sun",
-        "weather-clear-night-symbolic": "moon",
-        "weather-few-clouds-symbolic": "cloud-sun",
-        "weather-few-clouds-night-symbolic": "cloud-moon",
-        "weather-overcast-symbolic": "cloud",
-        "weather-fog-symbolic": "cloud-fog",
-        "weather-showers-scattered-symbolic": "cloud-drizzle",
-        "weather-freezing-rain-symbolic": "cloud-hail",
-        "weather-showers-symbolic": "cloud-rain",
-        "weather-snow-symbolic": "cloud-snow",
-        "weather-storm-symbolic": "cloud-lightning"
-    })
-    implicitWidth: Math.max(444, workspaceWidget.x + workspaceWidget.implicitWidth + gap + controlsSurface.width)
+    readonly property int trayIconWidth: 38
+    implicitWidth: Math.max(520, workspaceWidget.implicitWidth + gap + controlGrid.width + 92)
     readonly property real footerTop: actionsHeight + (mediaStrip.player ? gap + mediaStrip.height : 0) + footerSpacing
     implicitHeight: footerTop + footerHeight
-    // Free footer space between the workspace dots and the tray, where value
-    // feedback appears while the overview is open.
     readonly property real footerGapLeft: workspaceWidget.x + workspaceWidget.width + gap
     readonly property real footerGapRight: trayStrip.x - gap
 
@@ -43,79 +26,77 @@ Item {
         id: weatherTile
         objectName: "pillWeatherButton"
         theme: root.theme
-        width: Math.max(0, controlsSurface.x - root.gap)
+        width: Math.max(0, controlGrid.x - root.gap)
         height: root.actionsHeight
-        radius: root.theme.overviewTileRadius
+        radius: hovered ? 24 : root.theme.overviewTileRadius
+        color: root.theme.tertiaryContainer
         hint: root.shell.weather.summary
-        // The tile owns hover and focus, and the arrow owns the landing.
-        emberSlot.parent: forecastArrow
-        emberSlot.shapeOpacity: 0
         onClicked: root.panelRequested("weather")
-
-        PillOverviewSurface {
-            anchors.fill: parent
-            z: -1
-            enabled: false
-            theme: root.theme
-            glassStops: root.theme.weatherGlassStops
-            radius: weatherTile.radius
-        }
 
         Column {
             anchors { left: parent.left; right: parent.right; margins: 16; verticalCenter: parent.verticalCenter }
-            spacing: 5
+            spacing: 6
 
             Item {
-                width: parent.width; height: city.implicitHeight
+                width: parent.width; height: Math.max(city.implicitHeight, arrowPill.height)
                 Text {
                     id: city
-                    anchors { left: parent.left; right: forecastArrow.left; rightMargin: 6 }
+                    anchors { left: parent.left; right: arrowPill.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     text: root.shell.weather.location?.name || "Weather"
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.family: root.theme.fontFamily
-                    font.weight: Font.Medium
-                    font.pixelSize: root.theme.bodySize
-                    color: root.theme.weatherAccent
+                    font.weight: Font.Bold
+                    font.pixelSize: 20
+                    color: root.theme.tertiaryContainerInk
                 }
-                ShellIcon {
-                    id: forecastArrow
-                    readonly property Item marker: weatherTile.emberSlot
-                    readonly property real fillProgress: !marker.occupied ? 0 : marker.landed ? 1
-                        : marker.motion?.phase === "landing" ? 1 - marker.motion.pose.alpha : 0
+                Rectangle {
+                    id: arrowPill
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                    width: 17.5; height: 17.5
-                    name: "arrow-up-right"
-                    tint: Qt.tint(root.theme.weatherAccent, Qt.alpha(root.theme.overviewAccent, fillProgress))
-                    opacity: 0.9
-                    Behavior on tint {
-                        enabled: !forecastArrow.marker.occupied
-                        ColorAnimation { duration: 100 }
+                    width: 30; height: 30; radius: 15
+                    color: Qt.alpha(root.theme.tertiaryContainerInk, weatherTile.hovered ? 0.18 : 0.10)
+                    ShellIcon {
+                        anchors.centerIn: parent
+                        width: 17; height: 17
+                        name: "arrow-up-right"
+                        tint: root.theme.tertiaryContainerInk
                     }
                 }
             }
+
             RowLayout {
                 width: parent.width
-                height: Math.max(44.5, implicitHeight)
-                spacing: 8
-                ShellIcon {
-                    Layout.preferredWidth: 32; Layout.preferredHeight: 32
-                    name: root.weatherIcons[root.shell.weather.day.icon] ?? "cloud-sun"
-                    tint: root.theme.weatherIconColor(root.shell.weather.day.icon)
+                height: Math.max(50, implicitHeight)
+                spacing: 10
+                Item {
+                    Layout.preferredWidth: 50; Layout.preferredHeight: 50
+                    ExpressiveShape {
+                        anchors.fill: parent
+                        variant: "sunny12"
+                        color: root.theme.weatherBadge
+                        rotation: weatherTile.hovered ? 20 : 0
+                        Behavior on rotation { NumberAnimation { duration: 360; easing.type: Easing.OutBack } }
+                    }
+                    ShellIcon {
+                        anchors.centerIn: parent
+                        width: 24; height: 24
+                        name: root.shell.weather.day.symbol
+                        tint: root.theme.weatherBadgeInk
+                    }
                 }
                 Text {
                     Layout.alignment: Qt.AlignBaseline
                     visible: !!root.shell.weather.current
                     text: Number.isFinite(root.shell.weather.current?.temperature_2m)
-                        ? root.shell.weather.rounded(root.shell.weather.current.temperature_2m, "")
-                            + '<font color="' + root.theme.weatherAccent + '">°</font>'
+                        ? root.shell.weather.rounded(root.shell.weather.current.temperature_2m, "°")
                         : "—"
-                    textFormat: Text.StyledText
+                    textFormat: Text.PlainText
                     font.family: root.theme.fontFamily
                     font.features: root.theme.textFont.features
-                    font.pixelSize: 41
-                    font.letterSpacing: -1.25
-                    color: root.theme.overviewInk
+                    font.weight: Font.ExtraBold
+                    font.pixelSize: 48
+                    font.letterSpacing: -1.6
+                    color: root.theme.tertiaryContainerInk
                 }
                 Text {
                     readonly property real apparent: root.shell.weather.current?.apparent_temperature ?? NaN
@@ -123,31 +104,28 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     visible: Number.isFinite(apparent)
-                    text: visible ? root.shell.weather.rounded(apparent, "°") : ""
-                    Accessible.name: visible ? "Feels like " + text : ""
+                    text: visible ? "Feels " + root.shell.weather.rounded(apparent, "°") : ""
+                    Accessible.name: visible ? text : ""
                     elide: Text.ElideRight
-                    font: root.theme.textFont
-                    color: root.theme.weatherCondition
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                    font.features: root.theme.textFont.features
+                    color: Qt.alpha(root.theme.tertiaryContainerInk, 0.8)
                 }
             }
+
             Text {
                 width: parent.width
                 text: root.shell.weather.current ? root.shell.weather.day.label
                     : root.shell.weather.location ? root.shell.weather.summary : "Set location"
                 elide: Text.ElideRight
-                font: root.theme.textFont
-                color: root.theme.weatherCondition
+                font.family: root.theme.fontFamily
+                font.pixelSize: 19
+                font.weight: Font.Medium
+                color: Qt.alpha(root.theme.tertiaryContainerInk, 0.86)
             }
         }
-    }
-
-    WorkspaceDots {
-        id: workspaceWidget
-        x: 14; y: root.footerTop
-        height: root.footerHeight
-        dot: 6; gap: 17; minimumActiveWidth: 26
-        inactiveColor: root.theme.overviewDot
-        shell: root.shell; theme: root.theme; spaces: root.spaces; floating: true
     }
 
     component Control: PillControl {
@@ -155,53 +133,48 @@ Item {
         width: root.controlSize; height: root.controlSize
     }
 
-    Rectangle {
-        id: controlsSurface
-        objectName: "pillRightControls"
+    Grid {
+        id: controlGrid
+        objectName: "pillControlButtons"
         anchors.right: parent.right
-        width: controlGrid.width + 2 * root.controlPadding
-        height: controlGrid.implicitHeight + 2 * root.controlPadding
-        radius: root.theme.overviewTileRadius
-        color: root.theme.overviewControls
-        Grid {
-            id: controlGrid
-            objectName: "pillControlButtons"
-            x: root.controlPadding; y: root.controlPadding
-            columns: 3; spacing: root.theme.overviewControlGap
-            width: columns * root.controlSize + (columns - 1) * spacing
-            Control {
-                objectName: "pillVpnButton"
-                icon: root.shell.vpn.active ? "shield-check" : "shield-lock"
-                selected: root.shell.vpn.active
-                hint: root.shell.vpn.active ? "VPN (" + root.shell.vpn.activeNames.join(", ") + ")" : "VPN"
-                onClicked: root.panelRequested("vpn")
-            }
-            Control {
-                icon: root.shell.audio.muted ? "volume-x" : "volume-2"
-                hint: "Sound"; onClicked: root.panelRequested("mixer")
-                onScrolled: delta => root.shell.audio.adjust(delta > 0 ? 0.05 : -0.05)
-            }
-            Control { icon: "activity"; hint: "System statistics"; onClicked: root.panelRequested("system") }
-            Control { icon: "ethernet-port"; hint: "Network"; onClicked: root.panelRequested("ethernet") }
-            Control {
-                objectName: "pillBluetoothButton"
-                icon: root.shell.bluetooth.enabled ? "bluetooth" : "bluetooth-off"
-                hint: "Bluetooth"; onClicked: root.panelRequested("bluetooth")
-            }
-            Control { icon: "power"; hint: "Power"; danger: true; onClicked: root.panelRequested("power") }
-            Control {
-                objectName: "pillOverviewMicrophone"
-                visible: root.shell.audio.micInUse
-                icon: root.shell.audio.activeMicsMuted ? "mic-off" : "mic"
-                hint: root.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
-                onClicked: root.shell.audio.toggleActiveMics()
-            }
-            Control {
-                objectName: "pillOverviewScreenSharing"
-                visible: root.shell.screenSharing
-                icon: "screen-share"; hint: "Stop screen sharing"
-                onClicked: root.shell.stopScreenSharing()
-            }
+        columns: 3; spacing: root.theme.overviewControlGap
+        width: columns * root.controlSize + (columns - 1) * spacing
+
+        Control {
+            objectName: "pillVpnButton"
+            icon: root.shell.vpn.active ? "shield-check" : "shield-lock"
+            selected: root.shell.vpn.active
+            hint: root.shell.vpn.active ? "VPN (" + root.shell.vpn.activeNames.join(", ") + ")" : "VPN"
+            onClicked: root.panelRequested("vpn")
+        }
+        Control {
+            icon: root.shell.audio.muted ? "volume-x" : "volume-2"
+            hint: "Sound"; onClicked: root.panelRequested("mixer")
+            onScrolled: delta => root.shell.audio.adjust(delta > 0 ? 0.05 : -0.05)
+        }
+        Control { icon: "activity"; hint: "System statistics"; onClicked: root.panelRequested("system") }
+        Control { icon: "ethernet-port"; hint: "Network"; onClicked: root.panelRequested("ethernet") }
+        Control {
+            objectName: "pillBluetoothButton"
+            icon: root.shell.bluetooth.enabled ? "bluetooth" : "bluetooth-off"
+            selected: root.shell.bluetooth.enabled
+            hint: "Bluetooth"; onClicked: root.panelRequested("bluetooth")
+        }
+        Control { icon: "power"; hint: "Power"; danger: true; onClicked: root.panelRequested("power") }
+        Control {
+            objectName: "pillOverviewMicrophone"
+            visible: root.shell.audio.micInUse
+            icon: root.shell.audio.activeMicsMuted ? "mic-off" : "mic"
+            selected: !root.shell.audio.activeMicsMuted
+            hint: root.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
+            onClicked: root.shell.audio.toggleActiveMics()
+        }
+        Control {
+            objectName: "pillOverviewScreenSharing"
+            visible: root.shell.screenSharing
+            selected: true
+            icon: "screen-share"; hint: "Stop screen sharing"
+            onClicked: root.shell.stopScreenSharing()
         }
     }
 
@@ -216,11 +189,19 @@ Item {
         onPlayerListRequested: root.panelRequested("media")
     }
 
+    WorkspaceDots {
+        id: workspaceWidget
+        x: 2; y: root.footerTop
+        height: root.footerHeight
+        dot: 10; activeWidth: 34; gap: 10
+        shell: root.shell; theme: root.theme; spaces: root.spaces; floating: true
+    }
+
     Flickable {
         id: trayStrip
-        anchors { right: parent.right; rightMargin: 4 }
+        anchors { right: parent.right; rightMargin: 2 }
         y: root.footerTop
-        width: Math.min(trayIcons.implicitWidth, controlsSurface.width - anchors.rightMargin)
+        width: Math.min(trayIcons.implicitWidth, controlGrid.width)
         height: root.footerHeight
         contentWidth: trayIcons.implicitWidth; contentHeight: height
         flickableDirection: Flickable.HorizontalFlick
@@ -230,7 +211,7 @@ Item {
         clip: true
         Row {
             id: trayIcons
-            height: root.footerHeight; spacing: 2
+            height: root.footerHeight; spacing: 5
             Repeater {
                 model: root.shell.fixture ? [] : SystemTray.items
                 Item {
@@ -238,9 +219,10 @@ Item {
                     required property var modelData
                     implicitWidth: root.trayIconWidth; implicitHeight: root.footerHeight
                     Rectangle {
-                        anchors.fill: parent
-                        radius: 12.5
-                        color: trayPointer.containsMouse ? root.theme.overviewButtonHover : "transparent"
+                        anchors.centerIn: parent
+                        width: 36; height: 36; radius: 18
+                        color: trayPointer.containsMouse ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: 140 } }
                     }
                     Image {
                         anchors.centerIn: parent

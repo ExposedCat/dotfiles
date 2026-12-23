@@ -96,7 +96,8 @@ PanelWindow {
     Timer { id: unload; interval: 120000; onTriggered: { const keep = {}; for (const name of ["launcher", "media", "mixer"]) if (bar.retained[name]) keep[name] = true; bar.retained = keep; } }
     property real paneWidth: 620
     property real paneHeight: 480
-    property real calendarHeight: 1348
+    property real calendarWidth: 1200
+    property real calendarHeight: 560
     readonly property int calendarInset: 21
     property real mediaHeight: 240
     property real systemHeight: 480
@@ -105,8 +106,8 @@ PanelWindow {
     property real vpnHeight: 160
     property real bluetoothHeight: 340
     property real bluetoothTop: theme.panelGap
-    property real powerHeight: colors.overviewControlSize + 2 * overviewInset
-    property real mixerHeight: 2 * (colors.overviewControlSize + 2 * colors.overviewControlPadding + overviewInset) + colors.overviewGap
+    property real powerHeight: 150
+    property real mixerHeight: 2 * (50 + 24 + overviewInset) + colors.overviewGap
     property bool launcherDragged: false
     property point launcherPosition: Qt.point(0, 0)
     property point dragStart: Qt.point(0, 0)
@@ -162,6 +163,7 @@ PanelWindow {
     Timer { id: hoverRelease; interval: 300; onTriggered: bar.suppressHover = false }
     onNativeActiveChanged: { if (!nativeActive && shell.panel && !shell.captureActive) focusLoss.restart(); }
     onMediaHeightChanged: { if (shell.panel === "media") selectPanel("media"); }
+    onCalendarWidthChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
     onCalendarHeightChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
     onSystemHeightChanged: { if (shell.panel === "system") selectPanel("system"); }
     onNetworkHeightChanged: { if (shell.panel === "ethernet") selectPanel("ethernet"); }
@@ -169,33 +171,34 @@ PanelWindow {
     onBluetoothHeightChanged: { if (shell.panel === "bluetooth") selectPanel("bluetooth"); }
     onMixerHeightChanged: { if (shell.panel === "mixer") selectPanel("mixer"); }
     onPowerHeightChanged: { if (shell.panel === "power") selectPanel("power"); }
-    readonly property int headerHeight: 40
+    readonly property int headerHeight: 42
     onWeatherHeightChanged: { if (shell.panel === "weather") selectPanel("weather"); }
-    readonly property int overviewTop: 123
+    readonly property int overviewTop: 136
     readonly property int overviewInset: colors.overviewInset
     readonly property real overviewRadius: colors.overviewRadius
-    readonly property int popupHeight: overviewTop + overview.implicitHeight + 12
-    readonly property int pillRadius: 20
-    readonly property int sideInset: 20
-    readonly property int clockGap: 14
+    readonly property int popupHeight: overviewTop + overview.implicitHeight + 22
+    readonly property int pillRadius: 21
+    readonly property int sideInset: 16
+    readonly property int clockGap: 10
     readonly property int compactClockWidth: Math.ceil(clockMetrics.width) + 2
-    readonly property real compactContentWidth: compactClockWidth + clockGap + layoutLabel.width
+    readonly property real compactContentWidth: compactClockWidth + clockGap + layoutChip.width
     readonly property real clockCenter: Math.round((width - compactContentWidth) / 2) + compactClockWidth / 2
     readonly property real layoutLeft: clockCenter + compactClockWidth / 2 + clockGap
-    readonly property int notificationGap: 12
+    readonly property int notificationGap: 8
     readonly property int notificationSlot: 30
     readonly property bool hasNotifications: shell.notifications.entries.length > 0
     readonly property bool hasUnreadNotifications: shell.notifications.unread > 0
+    readonly property int notificationCount: shell.notifications.unread > 0 ? shell.notifications.unread : shell.notifications.entries.length
     readonly property bool notificationsMuted: shell.notifications.dnd
     readonly property bool showNotificationIndicator: notificationsMuted || hasNotifications
     readonly property int notificationSpace: showNotificationIndicator ? notificationSlot : 0
-    readonly property int privacyGap: 8
-    readonly property int privacyButtonWidth: 32
-    readonly property int privacyButtonSpacing: 2
+    readonly property int privacyGap: 6
+    readonly property int privacyButtonWidth: 28
+    readonly property int privacyButtonSpacing: 4
     readonly property int privacyCount: Number(shell.audio.micInUse) + Number(shell.screenSharing)
     readonly property int privacySpace: privacyCount > 0 ? privacyGap + privacyCount * privacyButtonWidth + (privacyCount - 1) * privacyButtonSpacing : 0
     readonly property int compactRightSpace: privacySpace + notificationSpace
-    readonly property real compactWidth: Math.ceil((compactContentWidth + 36 + compactRightSpace) / 2) * 2
+    readonly property real compactWidth: Math.ceil((compactContentWidth + 32 + compactRightSpace) / 2) * 2
     readonly property real valueFeedbackWidth: 2 * sideInset + notificationSpace + valueWing.naturalWidth
     readonly property real popupWidth: Math.min(width - 24, 2 * overviewInset + Math.ceil(overview.implicitWidth / 2) * 2)
     readonly property real popupX: desktopExpanded ? Math.round((width - popupWidth) / 2)
@@ -232,7 +235,7 @@ PanelWindow {
     readonly property real overviewControlLeft: popupX + overviewInset - pill.x
     readonly property real overviewOpacity: detailsOpacity * header.opacity
     PillTheme { id: colors }
-    TextMetrics { id: clockMetrics; font: colors.textFont; text: "00:00" }
+    TextMetrics { id: clockMetrics; font: Qt.font({family: colors.fontFamily, pixelSize: 20, weight: Font.Medium, features: {"tnum": 1}}); text: "00:00" }
 
     // This native surface never changes size or takes reserved app space.
     anchors { top: true; left: true; right: true }
@@ -284,7 +287,7 @@ PanelWindow {
         // layout must not be resized to the compact pill while still visible.
         const portalWidth = portalPane?.desiredWidth || (shell.portal.data.kind === "share" ? 680 : shell.portal.data.kind === "access" ? 440 : 560);
         const maxHeight = name === "bluetooth" && panelCentered ? height - bluetoothY - 12 : height - 24;
-        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : ["ethernet", "bluetooth", "vpn"].includes(name) ? 460 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 584 : name === "mixer" ? 540 : name === "calendar" ? 1256 : name === "power" ? 480 : 620);
+        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : ["ethernet", "vpn"].includes(name) ? 460 : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
         paneHeight = Math.min(maxHeight, name === "authentication" ? (authenticationPane?.desiredHeight || 260) : name === "credentials" ? (credentialPane?.desiredHeight || 340) : name === "portal" ? (portalPane?.desiredHeight || 428) : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "ethernet" ? networkHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
         retain(name); shownPanel = name;
     }
@@ -359,11 +362,10 @@ PanelWindow {
     Item {
         id: pill
         objectName: "floatingPill"
-        readonly property Item controlEmber: ember
         readonly property string gradientKey: bar.shownPanel === "portal" ? bar.shell.portal.data.kind || "apps" : bar.shownPanel
         readonly property var panelGradient: colors.popupGradients[gradientKey] || null
         readonly property real frameRadius: ["portal", "notifications", "credentials", "authentication"].includes(bar.shownPanel)
-            ? bar.pillRadius : bar.overviewRadius
+            ? 32 : bar.overviewRadius
         width: Math.round(bar.animatedGeometry.width / 2) * 2
         height: Math.round(bar.animatedGeometry.height)
         x: Math.round(bar.animatedGeometry.x)
@@ -402,12 +404,6 @@ PanelWindow {
             Item {
                 id: header
                 objectName: "pillHeader"
-                readonly property EmberHoverGroup emberHoverGroup: EmberHoverGroup {
-                    parent: header
-                    enabled: bar.popupOpen && !bar.hidden
-                    holdTop: overview.y
-                    holdHeight: overview.y + overview.actionsHeight
-                }
                 width: parent.width; height: Math.min(pill.height, bar.popupHeight)
                 visible: !bar.idleHidden || bar.feedbackReveal
                 opacity: !visible || bar.shownPanel ? 0 : 1
@@ -417,10 +413,10 @@ PanelWindow {
                 Item {
                     id: timeButton
                     visible: !bar.feedbackReveal
-                    readonly property real expandedWidth: Math.min(264, bar.popupWidth - 2 * bar.overviewInset)
+                    readonly property real expandedWidth: Math.min(280, bar.popupWidth - 2 * bar.overviewInset - 108)
                     readonly property real expandedCenter: bar.popupX + bar.popupWidth / 2
                     width: Math.round(bar.compactClockWidth + (expandedWidth - bar.compactClockWidth) * bar.detailsOpacity)
-                    height: Math.round(bar.headerHeight + (bar.overviewTop - 7 - bar.headerHeight) * bar.detailsOpacity)
+                    height: Math.round(bar.headerHeight + (bar.overviewTop - 10 - bar.headerHeight) * bar.detailsOpacity)
                     x: Math.round(bar.clockCenter + (expandedCenter - bar.clockCenter) * bar.detailsOpacity - width / 2) - pill.x
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
@@ -431,53 +427,62 @@ PanelWindow {
                     Text {
                         id: clockLabel
                         x: Math.round((parent.width - width) / 2)
-                        y: Math.round((bar.headerHeight - height) / 2 + 28 * bar.detailsOpacity)
+                        y: Math.round((bar.headerHeight - height) / 2 + 24 * bar.detailsOpacity)
                         text: Qt.formatDateTime(bar.shell.clock.date, "hh:mm")
                         font.family: colors.fontFamily
                         font.features: colors.textFont.features
-                        font.weight: bar.detailsOpacity > 0 ? Font.Medium : colors.fontWeight
-                        font.letterSpacing: -2.5 * bar.detailsOpacity
-                        font.pixelSize: Math.round(colors.bodySize + (55 - colors.bodySize) * bar.detailsOpacity)
-                        color: Qt.tint(colors.text, Qt.alpha(colors.overviewInk, bar.detailsOpacity))
+                        font.weight: bar.detailsOpacity > 0.3 ? Font.DemiBold : Font.Medium
+                        font.letterSpacing: -0.2 - 1.8 * bar.detailsOpacity
+                        font.pixelSize: Math.round(20 + (62 - 20) * bar.detailsOpacity)
+                        color: colors.overviewInk
                     }
                     Text {
                         width: parent.width
-                        y: clockLabel.y + clockLabel.height + 1
+                        y: clockLabel.y + clockLabel.height + 2
                         text: Qt.formatDateTime(bar.shell.clock.date, "dddd, MMMM d")
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
-                        font: colors.textFont
-                        color: colors.overviewSecondary
+                        font.family: colors.fontFamily
+                        font.pixelSize: 19
+                        font.weight: Font.DemiBold
+                        color: colors.primary
                         opacity: bar.detailsOpacity
                         visible: opacity > 0
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: bar.openPanel("calendar") }
                 }
-                Text {
-                    id: layoutLabel
+                Rectangle {
+                    id: layoutChip
                     readonly property real compactX: bar.layoutLeft - pill.x
-                    width: Math.ceil(implicitWidth)
+                    width: layoutLabel.implicitWidth + 16
+                    height: 26
+                    radius: 13
                     x: Math.round(compactX)
                     y: Math.round((bar.headerHeight - height) / 2)
-                    text: bar.shell.layoutLabel
-                    font: colors.textFont
-                    color: colors.secondary
+                    color: colors.compactChipSurface
                     opacity: 1 - bar.detailsOpacity
                     visible: !bar.feedbackReveal && opacity > 0
+                    Text {
+                        id: layoutLabel
+                        anchors.centerIn: parent
+                        text: bar.shell.layoutLabel
+                        font.family: colors.fontFamily
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
+                        color: colors.compactInk
+                    }
                 }
                 ShellButton {
                     objectName: "pillAppearanceButton"
-                    readonly property int expandedSize: 45
-                    readonly property bool highlighted: hovered || (bar.shell.emberEnabled && bar.emberTarget === emberSlot)
-                    readonly property color fill: highlighted ? colors.overviewButtonHover : colors.overviewButton
+                    readonly property int expandedSize: 48
                     readonly property real compactX: bar.sideInset
                     readonly property real expandedX: bar.overviewControlLeft
                     x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
-                    y: Math.round(4 + 17 * bar.detailsOpacity)
+                    y: Math.round(5 + 17 * bar.detailsOpacity)
                     width: Math.round(18 + (expandedSize - 18) * bar.detailsOpacity)
                     height: Math.round(32 + (expandedSize - 32) * bar.detailsOpacity)
-                    radius: height / 2
-                    color: Qt.alpha(fill, fill.a * bar.detailsOpacity)
+                    radius: hovered || activeFocus ? 17 : height / 2
+                    color: Qt.alpha(hovered || activeFocus ? colors.surfaceContainerHighest : colors.surfaceContainerHigh, bar.detailsOpacity)
                     opacity: bar.detailsOpacity
                     visible: !bar.feedbackReveal && opacity > 0
                     enabled: bar.popupOpen && opacity > 0.95 && bar.shell.appearance.available && !bar.shell.appearance.pending
@@ -487,7 +492,7 @@ PanelWindow {
                     ShellIcon {
                         name: bar.shell.appearance.dark ? "moon" : "sun"
                         tint: colors.overviewInk
-                        width: 21; height: 21
+                        width: 22; height: 22
                         anchors.centerIn: parent
                         opacity: bar.detailsOpacity
                         visible: opacity > 0
@@ -495,17 +500,15 @@ PanelWindow {
                 }
                 ShellButton {
                     objectName: "pillNotificationIndicator"
-                    readonly property int expandedSize: 45
-                    readonly property bool highlighted: hovered || (bar.shell.emberEnabled && bar.emberTarget === emberSlot)
-                    readonly property color fill: highlighted ? colors.overviewButtonHover : colors.overviewButton
-                    readonly property real compactX: bar.feedbackReveal ? bar.sideInset : layoutLabel.compactX + layoutLabel.width + bar.notificationGap
+                    readonly property int expandedSize: 48
+                    readonly property real compactX: bar.feedbackReveal ? bar.sideInset : layoutChip.compactX + layoutChip.width + bar.notificationGap
                     readonly property real expandedX: bar.popupX + bar.popupWidth - bar.overviewInset - expandedSize - pill.x
                     x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
-                    y: Math.round(4 + 17 * bar.detailsOpacity)
-                    width: Math.round(18 + (expandedSize - 18) * bar.detailsOpacity)
+                    y: Math.round(5 + 17 * bar.detailsOpacity)
+                    width: Math.round(24 + (expandedSize - 24) * bar.detailsOpacity)
                     height: Math.round(32 + (expandedSize - 32) * bar.detailsOpacity)
-                    radius: height / 2
-                    color: Qt.alpha(fill, fill.a * bar.detailsOpacity)
+                    radius: hovered || activeFocus ? 17 : height / 2
+                    color: Qt.alpha(hovered || activeFocus ? colors.surfaceContainerHighest : colors.primaryContainer, bar.detailsOpacity)
                     opacity: bar.showNotificationIndicator ? 1 : bar.detailsOpacity
                     visible: opacity > 0
                     enabled: bar.showNotificationIndicator || (bar.popupOpen && opacity > 0.95)
@@ -514,41 +517,61 @@ PanelWindow {
                     onClicked: bar.openPanel("notifications")
                     ShellIcon {
                         name: "bell-off"
-                        tint: colors.overviewAccent
+                        tint: colors.tertiary
+                        width: 20; height: 20
                         anchors.centerIn: parent
                         opacity: bar.notificationsMuted ? 1 - bar.detailsOpacity : 0
                         visible: opacity > 0
                     }
                     ShellIcon {
-                        name: "bell"
-                        tint: colors.overviewInk
-                        width: 21; height: 21
+                        name: bar.notificationsMuted ? "bell-off" : "bell"
+                        tint: colors.primaryContainerInk
+                        width: 22; height: 22
                         anchors.centerIn: parent
                         opacity: bar.detailsOpacity
                         visible: opacity > 0
                     }
                     Rectangle {
                         objectName: "pillNotificationDot"
-                        width: Math.round(12 - 5 * bar.detailsOpacity); height: width; radius: width / 2
-                        x: Math.round((parent.width - width) / 2 + 12 * bar.detailsOpacity)
-                        y: Math.round((parent.height - height) / 2 - 10 * bar.detailsOpacity)
+                        readonly property int badgeH: 23
+                        width: Math.max(badgeH, badgeLabel.implicitWidth + 12)
+                        height: badgeH
+                        radius: badgeH / 2
+                        x: Math.round((parent.width - width) / 2 + 16 * bar.detailsOpacity)
+                        y: Math.round((parent.height - height) / 2 - 16 * bar.detailsOpacity)
                         color: bar.hasUnreadNotifications
-                            ? Qt.tint(colors.focusColor, Qt.alpha(colors.overviewAccent, bar.detailsOpacity))
-                            : Qt.tint(colors.text, Qt.alpha(colors.overviewInk, bar.detailsOpacity))
+                            ? (bar.detailsOpacity > 0.5 ? colors.tertiary : colors.primary)
+                            : colors.compactChipSurface
+                        border.width: bar.detailsOpacity > 0.5 ? 2 : 0
+                        border.color: colors.surfaceContainer
                         opacity: bar.notificationsMuted ? bar.detailsOpacity : 1
                         visible: bar.hasNotifications && opacity > 0
+                        Text {
+                            id: badgeLabel
+                            anchors.centerIn: parent
+                            text: bar.notificationCount > 99 ? "99+" : String(bar.notificationCount)
+                            textFormat: Text.PlainText
+                            font.family: colors.fontFamily
+                            font.pixelSize: 14
+                            font.weight: Font.ExtraBold
+                            font.features: colors.textFont.features
+                            color: bar.hasUnreadNotifications
+                                ? (bar.detailsOpacity > 0.5 ? colors.tertiaryInk : colors.primaryInk)
+                                : colors.compactInk
+                        }
                     }
                 }
                 Row {
-                    x: layoutLabel.compactX + layoutLabel.width + bar.notificationSpace + bar.privacyGap
-                    y: 4; spacing: bar.privacyButtonSpacing
+                    x: layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
+                    y: 6; spacing: bar.privacyButtonSpacing
                     opacity: 1 - bar.detailsOpacity
                     visible: !bar.feedbackReveal && opacity > 0
                     enabled: opacity > 0.5
                     ShellButton {
                         objectName: "pillMicrophoneIndicator"
                         visible: bar.shell.audio.micInUse
-                        theme: colors; width: bar.privacyButtonWidth; height: 32
+                        theme: colors; width: bar.privacyButtonWidth; height: bar.privacyButtonWidth; radius: width / 2
+                        color: colors.primaryContainer; iconTint: colors.primaryContainerInk; iconSize: 14
                         icon: bar.shell.audio.activeMicsMuted ? "mic-off" : "mic"
                         hint: bar.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
                         onClicked: bar.shell.audio.toggleActiveMics()
@@ -556,7 +579,8 @@ PanelWindow {
                     ShellButton {
                         objectName: "pillScreenSharingIndicator"
                         visible: bar.shell.screenSharing
-                        theme: colors; width: bar.privacyButtonWidth; height: 32
+                        theme: colors; width: bar.privacyButtonWidth; height: bar.privacyButtonWidth; radius: width / 2
+                        color: colors.primaryContainer; iconTint: colors.primaryContainerInk; iconSize: 14
                         icon: "screen-share"; hint: "Stop screen sharing"
                         onClicked: bar.shell.stopScreenSharing()
                     }
@@ -597,7 +621,7 @@ PanelWindow {
                         required property string modelData
                         anchors.fill: parent
                         active: !!bar.retained[modelData]
-                        asynchronous: modelData === "calendar"
+                        asynchronous: false
                         opacity: modelData === bar.shownPanel && (bar.shell.panel || bar.hiddenPanelVisible)
                             && pill.height > bar.headerHeight + 30 && (!asynchronous || status === Loader.Ready) ? 1 : 0
                         visible: opacity > 0
@@ -631,7 +655,7 @@ PanelWindow {
     PillWing {
         id: valueWing; objectName: "valueWing"
         readonly property real compactX: bar.feedbackReveal ? bar.sideInset + bar.notificationSpace
-            : layoutLabel.compactX + layoutLabel.width + bar.compactRightSpace + bar.valueFeedbackGap
+            : layoutChip.compactX + layoutChip.width + bar.compactRightSpace + bar.valueFeedbackGap
         // In the open overview the bar sits in the footer between the
         // workspace dots and the tray.
         readonly property real footerSpace: Math.max(0, overview.footerGapRight - overview.footerGapLeft)
@@ -669,8 +693,12 @@ PanelWindow {
             shell: bar.shell; theme: colors
             heightBudget: bar.height - 24 - 2 * bar.calendarInset
             bottomMargin: panelLoader.bottomInset
+            onDesiredWidthChanged: bar.calendarWidth = desiredWidth
             onImplicitHeightChanged: bar.calendarHeight = implicitHeight + 2 * bar.calendarInset
-            Component.onCompleted: bar.calendarHeight = implicitHeight + 2 * bar.calendarInset
+            Component.onCompleted: {
+                bar.calendarWidth = desiredWidth;
+                bar.calendarHeight = implicitHeight + 2 * bar.calendarInset;
+            }
         }
     }
     Component {
@@ -741,25 +769,5 @@ PanelWindow {
             onImplicitHeightChanged: bar.systemHeight = implicitHeight + 40
             Component.onCompleted: bar.systemHeight = implicitHeight + 40
         }
-    }
-    readonly property Item emberTarget: {
-        if (hidden) return null;
-        if (workspaceFeedbackVisible) return workspaceWing.workspaceIndicator.emberSlot;
-        if (!expanded) return null;
-        if (ember.interactionTarget) return ember.interactionTarget;
-        if (shell.panel) return panelLoader.item?.emberTarget || null;
-        return overview.workspaceSlot;
-    }
-    property alias ember: ember
-    Ember {
-        id: ember
-        color: ["mixer", "calendar"].includes(bar.shell.panel) ? colors.overviewAccent
-            : Qt.tint(colors.focusColor, Qt.alpha(colors.overviewAccent, bar.detailsOpacity * header.opacity))
-        parent: pill
-        anchors.fill: parent
-        clip: true
-        z: 10
-        target: bar.emberTarget
-        active: bar.shell.emberEnabled && !!target && !bar.hidden
     }
 }

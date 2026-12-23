@@ -9,8 +9,6 @@ ColumnLayout {
     readonly property var snapshot: stats.sample
     readonly property font valueFont: Qt.font({family: theme.fontFamily, pixelSize: theme.bodySize + 6, weight: theme.fontWeight, features: {"tnum": 1}})
     property string metric: "cpu"
-    property var meterSlots: ({})
-    readonly property Item emberTarget: meterSlots[metric] || meterSlots.cpu || null
     function percent(value) { return typeof value !== "number" || !Number.isFinite(value) ? "—" : Math.round(value) + "%"; }
     function detail(key) {
         if (key === "memory") return stats.bytes(snapshot.memoryUsed) + " / " + stats.bytes(snapshot.memoryTotal);
@@ -42,12 +40,6 @@ ColumnLayout {
             TapHandler { onTapped: { meter.forceActiveFocus(); root.metric = meter.gpu && vramHistory.pointerInside ? "vram" : meter.modelData.key; } }
             Keys.onLeftPressed: (root.metric === "vram" && meter.gpu ? vramHistory : history).moveInspection(-1)
             Keys.onRightPressed: (root.metric === "vram" && meter.gpu ? vramHistory : history).moveInspection(1)
-            Component.onCompleted: {
-                const slots = Object.assign({}, root.meterSlots);
-                slots[modelData.key] = history.emberSlot;
-                if (gpu) slots.vram = vramHistory.emberSlot;
-                root.meterSlots = slots;
-            }
             RowLayout {
                 id: metricHeader
                 objectName: "systemHeader:" + meter.modelData.key

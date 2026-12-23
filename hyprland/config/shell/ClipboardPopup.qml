@@ -59,7 +59,6 @@ PanelWindow {
         onFinished: {
             if (root.opened) return;
             root.entries = [];
-            clipboardEmber.hasPosition = false;
         }
     }
 
@@ -297,13 +296,12 @@ PanelWindow {
                 width: list.width
                 height: root.rowHeight(modelData, implicitHeight)
                 theme: root.theme
-                focusEmber: clipboardEmber
                 helper: root.shell.helper
                 fixture: root.shell.fixture
                 previewVisible: root.opened && root.progress >= 0.95
                     && y + height > list.contentY && y < list.contentY + list.height
                 selected: root.opened
-                    ? ListView.isCurrentItem && list.activeFocus && (!root.shell.emberEnabled || root.progress >= 0.95)
+                    ? ListView.isCurrentItem && list.activeFocus
                     : index === root.closingSelection
                 onActivated: root.accept(index)
             }
@@ -328,7 +326,6 @@ PanelWindow {
         y: body.y + 4
         width: root.buttonSize; height: width; radius: width / 2
         theme: root.theme
-        emberSlot.ember: clipboardEmber
         hint: "Clear clipboard history"
         icon: "list-x"
         iconSize: 18
@@ -339,14 +336,5 @@ PanelWindow {
         Keys.onEscapePressed: root.close()
         KeyNavigation.tab: list
         onClicked: root.clear()
-    }
-    Ember {
-        id: clipboardEmber
-        anchors.fill: parent
-        z: 2
-        color: root.theme.focusColor
-        target: !root.opened || root.progress < 0.95 || !root.shell.emberEnabled ? null
-            : interactionTarget || (list.activeFocus ? list.currentItem?.emberSlot || null : null)
-        active: !!target
     }
 }

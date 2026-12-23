@@ -20,9 +20,8 @@ Item {
     }
     readonly property real timeSpan: Math.max(0, endTime - startTime)
     readonly property real inset: 4
-    readonly property color traceColor: selected ? "#cc7855" : theme.text
+    readonly property color traceColor: selected ? theme.primary : theme.text
     readonly property bool available: valid(value)
-    readonly property Item emberSlot: endpoint
     readonly property var segments: active ? makeSegments() : []
     readonly property var inspected: pointer.hovered ? sampleAt(pointer.point.position.x) : inspectionIndex >= 0 ? samples[inspectionIndex] : null
     readonly property bool pointerInside: pointer.hovered
@@ -98,15 +97,14 @@ Item {
             }
         }
     }
-    EmberSlot {
+    Rectangle {
         id: endpoint
         objectName: "systemEndpoint:" + root.metric
-        shell: root.shell
-        width: 8; height: 8
+        width: 8; height: 8; radius: 4
         x: root.sampleX(root.endTime) - width / 2
         y: (root.available ? root.sampleY(root.value) : root.height / 2) - height / 2
-        shapeRadius: 4; shapeOpacity: root.available ? 1 : 0
-        Rectangle { anchors.fill: parent; radius: 4; visible: root.available; color: endpoint.occupied ? "transparent" : root.traceColor }
+        visible: root.available
+        color: root.traceColor
     }
     Rectangle {
         visible: !!root.inspected

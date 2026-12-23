@@ -5,7 +5,6 @@ Flickable {
     required property var shell
     required property var theme
     property Item firstPlayer: null
-    readonly property Item emberTarget: firstPlayer?.playbackSlot || null
     implicitHeight: rows.implicitHeight
     contentHeight: rows.implicitHeight
     clip: true

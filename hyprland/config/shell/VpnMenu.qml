@@ -11,7 +11,6 @@ ColumnLayout {
     property string selectedUuid: ""
     property var rowItems: ({})
     property var profileData: ({})
-    readonly property Item emberTarget: rowItems[selectedUuid]?.emberSlot || null
 
     function selectProfile(uuid) { selectedUuid = uuid; }
     function followPointer() {
@@ -110,10 +109,12 @@ ColumnLayout {
             Rectangle {
                 id: button
                 objectName: "vpn-profile:" + profileRow.uuid
-                property alias emberSlot: profileSlot
                 readonly property string hint: (profileRow.profile.active ? "Disconnect " : "Connect to ") + label.text
-                Layout.fillWidth: true; implicitHeight: 48; radius: 12
-                color: root.theme.overviewControls
+                Layout.fillWidth: true; implicitHeight: 50; radius: 16
+                color: profileRow.profile.active ? root.theme.primaryContainer
+                    : root.selectedUuid === profileRow.uuid || activeFocus ? root.theme.surfaceContainerHighest
+                    : root.theme.surfaceContainerHigh
+                Behavior on color { ColorAnimation { duration: 140 } }
                 opacity: enabled || profileRow.pending ? 1 : 0.45
                 enabled: !profileRow.pending && !root.vpn.activeJobUuid && !!root.profileData[profileRow.uuid]
                 activeFocusOnTab: true
@@ -138,14 +139,6 @@ ColumnLayout {
                         delete items[profileRow.uuid];
                         root.rowItems = items;
                     }
-                }
-                EmberSlot {
-                    id: profileSlot
-                    objectName: "vpn-row:" + profileRow.uuid
-                    shell: root.shell
-                    anchors.fill: parent
-                    shapeRadius: button.radius
-                    shapeOpacity: 0.42
                 }
                 RowLayout {
                     anchors { fill: parent; leftMargin: 12; rightMargin: 12 }

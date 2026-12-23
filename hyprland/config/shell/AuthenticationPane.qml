@@ -10,8 +10,6 @@ Item {
     readonly property var flow: authentication.flow
     readonly property real desiredWidth: 480
     readonly property real desiredHeight: content.implicitHeight + 40
-    property Item interactionControl: password
-    readonly property Item emberTarget: authentication.active && interactionControl?.enabled ? interactionControl.emberSlot : null
     function activate() { password.clear(); Qt.callLater(focusSearch); }
     function focusSearch() { if (shell.panel === "authentication" && password.enabled) password.forceActiveFocus(); }
     function submit() {
@@ -50,25 +48,15 @@ Item {
         Text { font: root.theme.textFont; text: root.authentication.inputPrompt; color: root.theme.secondary; textFormat: Text.PlainText }
         TextField {
             id: password; objectName: "authenticationPassword"
-            property alias emberSlot: inputCaret
-            font: root.theme.textFont; Layout.fillWidth: true; implicitHeight: 44
+            font: root.theme.textFont; Layout.fillWidth: true; implicitHeight: 46
             enabled: root.authentication.active && (root.authentication.testing || !!(root.flow && root.flow.isResponseRequired))
             echoMode: root.flow && root.flow.responseVisible ? TextInput.Normal : TextInput.Password
             inputMethodHints: echoMode === TextInput.Password ? Qt.ImhHiddenText | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData : Qt.ImhNone
-            passwordCharacter: "•"; color: root.theme.text; leftPadding: 12; rightPadding: 12
+            passwordCharacter: "•"; color: root.theme.text; leftPadding: 14; rightPadding: 14
             selectByMouse: true; hoverEnabled: true
-            cursorDelegate: Rectangle { visible: !root.shell.emberEnabled; width: 1; color: root.theme.focusColor }
-            onHoveredChanged: { if (hovered) root.interactionControl = password; }
-            onActiveFocusChanged: { if (activeFocus) root.interactionControl = password; }
-            onTextEdited: root.interactionControl = password
-            EmberSlot {
-                id: inputCaret; shell: root.shell; objectName: "authentication-input"
-                x: password.cursorRectangle.x; y: password.cursorRectangle.y
-                width: 3; height: password.cursorRectangle.height || 19; shapeRadius: 1.5; caret: true
-            }
             background: Rectangle {
-                radius: 10; color: root.theme.background
-                Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 10 } height: 2; radius: 1; color: root.theme.focusColor; visible: password.activeFocus && !root.shell.emberEnabled }
+                radius: 14; color: root.theme.surfaceContainerHighest
+                border.width: password.activeFocus ? 2 : 0; border.color: root.theme.primary
             }
             onAccepted: root.submit()
         }
@@ -82,17 +70,11 @@ Item {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             ShellButton {
-                id: cancel; theme: root.theme; emberShell: root.shell; text: "Cancel"
-                emberSlot.objectName: "authentication-cancel"
-                onHoveredChanged: { if (hovered) root.interactionControl = cancel; }
-                onActiveFocusChanged: { if (activeFocus) root.interactionControl = cancel; }
+                id: cancel; theme: root.theme; text: "Cancel"
                 onClicked: root.authentication.cancel()
             }
             ShellButton {
-                id: confirm; theme: root.theme; emberShell: root.shell; text: "Authenticate"; selected: true; enabled: password.enabled
-                emberSlot.objectName: "authentication-confirm"
-                onHoveredChanged: { if (hovered) root.interactionControl = confirm; }
-                onActiveFocusChanged: { if (activeFocus) root.interactionControl = confirm; }
+                id: confirm; theme: root.theme; text: "Authenticate"; selected: true; enabled: password.enabled
                 onClicked: root.submit()
             }
         }

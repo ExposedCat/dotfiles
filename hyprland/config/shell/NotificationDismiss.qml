@@ -45,7 +45,6 @@ Rectangle {
         event.accepted = true;
         if (!event.isAutoRepeat) releaseHold();
     }
-    EmberControl { control: root; anchors.fill: parent; shapeRadius: root.radius }
     NumberAnimation {
         id: fill
         target: root; property: "progress"; from: 0; to: 1; duration: 520

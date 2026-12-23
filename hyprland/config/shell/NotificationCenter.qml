@@ -7,46 +7,11 @@ ColumnLayout {
     required property var shell
     required property var theme
     property real scrollBottomPadding: 0
-    property Item lastNotificationTarget: null
-    readonly property Item hoveredNotificationTarget: {
-        const count = notificationList.count;
-        for (let i = 0; i < count; i++) {
-            const group = notificationList.itemAtIndex(i);
-            if (group?.hoveredCard) return group.hoveredCard.emberTarget;
-        }
-        return null;
-    }
-    readonly property Item focusedNotificationTarget: {
-        const count = notificationList.count;
-        for (let i = 0; i < count; i++) {
-            const group = notificationList.itemAtIndex(i);
-            if (group?.focusedCard) return group.focusedCard.emberTarget;
-        }
-        return null;
-    }
-    onHoveredNotificationTargetChanged: { if (hoveredNotificationTarget) lastNotificationTarget = hoveredNotificationTarget; }
-    onFocusedNotificationTargetChanged: { if (focusedNotificationTarget) lastNotificationTarget = focusedNotificationTarget; }
-    readonly property Item emberTarget: {
-        if (lastNotificationTarget) return lastNotificationTarget;
-        const count = notificationList.count;
-        for (let i = 0; i < count; i++) {
-            const group = notificationList.itemAtIndex(i);
-            const card = group?.firstUnreadCard || group?.firstCard;
-            if (card) return card.emberTarget;
-        }
-        return null;
-    }
     property var groupsByKey: ({})
     property var expandedGroups: ({})
     function toggleGroup(key) {
         const next = Object.assign({}, expandedGroups);
         next[key] = !next[key]; expandedGroups = next;
-        if (!next[key]) {
-            for (let i = 0; i < notificationList.count; i++) {
-                const group = notificationList.itemAtIndex(i);
-                if (group?.group.key === key && group.firstCard) { lastNotificationTarget = group.firstCard.emberTarget; break; }
-            }
-        }
     }
     function syncGroups() {
         const groups = shell.notifications.groups;
@@ -106,7 +71,7 @@ ColumnLayout {
             required property bool wanted
             presented: wanted
             onRetired: root.retireGroup(groupKey)
-            width: notificationList.width; emberShell: root.shell; theme: root.theme; store: root.shell.notifications; group: root.groupsByKey[groupKey]
+            width: notificationList.width; theme: root.theme; store: root.shell.notifications; group: root.groupsByKey[groupKey]
             // A ListView add transition retains positions measured before
             // wrapped card content settles. Fade without a view transition
             // so changing group heights continue to reflow their neighbors.

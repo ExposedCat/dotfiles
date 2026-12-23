@@ -46,8 +46,6 @@ ShellRoot {
     property alias portal: portalController
     property alias authentication: authenticationController
     property alias credentials: credentialController
-    property bool emberEnabled: true
-    readonly property var emberTarget: bar.emberTarget
     // HP OMEN is the main display. Fall back gracefully if it is disconnected.
     readonly property string mainOutput: fixture ? (fixtureData.mainOutput || "X11-1") : "DP-3"
     readonly property var mainScreen: Quickshell.screens.find(s => s.name === mainOutput) || Quickshell.screens[0]

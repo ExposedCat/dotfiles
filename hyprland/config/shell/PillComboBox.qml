@@ -11,11 +11,9 @@ ComboBox {
     font: theme.textFont
     leftPadding: flat ? 0 : 14; rightPadding: flat ? 26 : 36
     background: Rectangle {
-        color: root.flat ? "transparent" : Qt.alpha(root.theme.text, 0.06); radius: 10
-        EmberControl {
-            control: root; anchors.fill: parent; shapeRadius: parent.radius
-            visible: !root.popup.visible
-        }
+        color: root.flat ? "transparent" : root.hovered || root.activeFocus ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
+        radius: 14
+        Behavior on color { ColorAnimation { duration: 140 } }
     }
     contentItem: Text {
         text: root.count ? root.displayText : root.emptyText; textFormat: Text.PlainText; color: root.flat ? root.theme.secondary : root.theme.text
@@ -29,17 +27,17 @@ ComboBox {
         required property int index
         width: root.popup.width - 16; height: 40
         highlighted: root.highlightedIndex === index
-        background: EmberSlot {
-            shell: null; ember: choicesEmber
-            shapeRadius: 8; shapeOpacity: 0.42
+        background: Rectangle {
+            radius: 12
+            color: parent.highlighted ? root.theme.primaryContainer : "transparent"
         }
-        contentItem: Text { text: root.optionLabel ? root.optionLabel(modelData) : root.textAt(index); textFormat: Text.PlainText; color: root.theme.text; font: root.font; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; rightPadding: 10 }
+        contentItem: Text { text: root.optionLabel ? root.optionLabel(modelData) : root.textAt(index); textFormat: Text.PlainText; color: parent.highlighted ? root.theme.primaryContainerInk : root.theme.text; font: root.font; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; rightPadding: 10 }
     }
     popup: Popup {
         x: root.flat ? Math.round((root.width - width) / 2) : 0
         y: root.height + 6; width: Math.max(root.width, root.menuWidth); padding: 8
         implicitHeight: Math.min(260, choices.contentHeight + 16)
-        background: Rectangle { color: root.theme.background; radius: 12 }
+        background: Rectangle { color: root.theme.surfaceContainerHigh; radius: 18 }
         contentItem: ListView {
             id: choices
             clip: true; implicitHeight: contentHeight
@@ -48,15 +46,6 @@ ComboBox {
             boundsBehavior: Flickable.StopAtBounds
             PillWheel { flickable: choices }
             ScrollBar.vertical: ScrollBar {}
-            Ember {
-                id: choicesEmber
-                parent: choices
-                anchors.fill: parent; z: 1; clip: true
-                color: root.theme.focusColor
-                restingTarget: root.popup.visible ? choices.currentItem?.background ?? null : null
-                active: !!target
-                onActiveChanged: if (!active) hasPosition = false
-            }
         }
     }
 }

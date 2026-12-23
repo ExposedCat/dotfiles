@@ -270,7 +270,7 @@ Shape {
     Shape {
         z: -1
         anchors.fill: parent
-        opacity: 0.5
+        opacity: 0.18
         preferredRendererType: Shape.CurveRenderer
         layer.enabled: true
         layer.effect: MultiEffect {
@@ -286,20 +286,7 @@ Shape {
     }
     ShapePath {
         strokeWidth: -1
-        fillGradient: LinearGradient {
-            x1: root.reach + root.pillWidth / 2 - Math.sin(root.washAngle) * root.washReach
-            y1: root.reach + root.pillHeight / 2 + Math.cos(root.washAngle) * root.washReach
-            x2: root.reach + root.pillWidth / 2 + Math.sin(root.washAngle) * root.washReach
-            y2: root.reach + root.pillHeight / 2 - Math.cos(root.washAngle) * root.washReach
-            GradientStop { position: root.theme.compactGlassStops[0][0]; color: root.theme.compactGlassStops[0][1] }
-            GradientStop { position: root.theme.compactGlassStops[1][0]; color: root.theme.compactGlassStops[1][1] }
-            GradientStop { position: root.theme.compactGlassStops[2][0]; color: root.theme.compactGlassStops[2][1] }
-        }
+        fillColor: root.theme.compactSurface
         PathPolyline { path: root.outline }
-    }
-    ShapePath {
-        strokeWidth: -1
-        fillColor: root.theme.glassHighlight
-        PathPolyline { path: root.highlight }
     }
 }

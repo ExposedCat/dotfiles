@@ -9,25 +9,16 @@ Item {
     required property var store
     required property var entry
     property bool inCenter: false
-    property var emberShell: null
-    property alias emberSlot: unreadSlot
-    property Item hoveredAction: null
-    property Item focusedAction: null
-    readonly property Item emberTarget: (hoveredAction || focusedAction)?.emberSlot || unreadSlot
-    function followAction(button, inside, keyboard) {
-        if (keyboard) { if (inside) focusedAction = button; else if (focusedAction === button) focusedAction = null; }
-        else { if (inside) hoveredAction = button; else if (hoveredAction === button) hoveredAction = null; }
-    }
     readonly property bool hovered: cardHover.hovered
     readonly property bool containsFocus: {
         let item = root.Window.window ? root.Window.window.activeFocusItem : null;
         while (item) { if (item === root) return true; item = item.parent; }
         return false;
     }
-    EmberSlot {
-        id: unreadSlot
-        shell: root.emberShell
-        x: 4; y: surface.radius; width: 3; height: Math.max(width, parent.height - 2 * y)
+    Rectangle {
+        x: 6; y: 16; width: 3.5; height: Math.max(8, parent.height - 32); radius: 2
+        color: root.theme.tertiary
+        visible: !!root.entry.unread && root.inCenter
     }
     property bool groupControls: false
     property bool groupExpanded: false
@@ -107,7 +98,7 @@ Item {
         clip: true
     ColumnLayout {
         id: content
-        anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 14; rightMargin: 14; topMargin: 12 }
+        anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: root.entry.unread && root.inCenter ? 18 : 14; rightMargin: 14; topMargin: 12 }
         spacing: 8
         RowLayout {
             Layout.fillWidth: true; spacing: 10
@@ -153,20 +144,18 @@ Item {
                 model: root.notification ? root.notification.actions.filter(a => a.identifier !== "default" && a.identifier !== "inline-reply") : []
                 ShellButton {
                     required property var modelData
-                    emberShell: root.emberShell
-                    onHoveredChanged: root.followAction(this, hovered, false)
-                    onActiveFocusChanged: root.followAction(this, activeFocus, true)
                     theme: root.theme; text: modelData.text; selected: true
-                    color: Qt.alpha(root.theme.hover, 0.36)
+                    radius: height / 2
+                    color: hovered ? root.theme.primary : root.theme.primaryContainer
+                    textTint: hovered ? root.theme.primaryInk : root.theme.primaryContainerInk
                     onClicked: root.store.invoke(root.entry.id, modelData.identifier)
                 }
             }
             ShellButton {
-                emberShell: root.emberShell
-                onHoveredChanged: root.followAction(this, hovered, false)
-                onActiveFocusChanged: root.followAction(this, activeFocus, true)
                 theme: root.theme; text: "Reply"; selected: true
-                color: Qt.alpha(root.theme.hover, 0.36)
+                radius: height / 2
+                color: hovered ? root.theme.primary : root.theme.primaryContainer
+                textTint: hovered ? root.theme.primaryInk : root.theme.primaryContainerInk
                 visible: root.canReply && !root.composing
                 onClicked: { root.store.startReply(root.entry.id, root.inCenter ? "center" : "banner"); Qt.callLater(() => replyText.forceActiveFocus()) }
             }
@@ -177,22 +166,14 @@ Item {
             TextField {
                 font: root.theme.textFont
                 id: replyText
-                Layout.fillWidth: true; implicitHeight: 38
-                color: root.theme.text; leftPadding: 10
+                Layout.fillWidth: true; implicitHeight: 40
+                color: root.theme.text; leftPadding: 14; rightPadding: 14
                 placeholderText: root.notification ? (root.notification.inlineReplyPlaceholder || "Reply…") : "Reply…"
                 placeholderTextColor: root.theme.secondary
                 text: root.store.drafts[root.entry.id] || ""
                 selectByMouse: true
-                cursorVisible: false
-                EmberControl {
-                    control: replyText; trackHover: false; caret: true
-                    x: replyText.cursorRectangle.x; y: replyText.cursorRectangle.y
-                    width: 3; height: replyText.cursorRectangle.height || 19
-                    shapeRadius: 1.5; shapeOpacity: 1
-                }
                 background: Rectangle {
-                    color: Qt.alpha(root.theme.background, 0.65); radius: 8
-                    border.width: 1; border.color: Qt.alpha(root.theme.border, 0.3)
+                    color: root.theme.surfaceContainerHighest; radius: 20
                 }
                 onTextEdited: root.store.setDraft(root.entry.id, text)
                 onAccepted: root.sendReply()
@@ -202,8 +183,8 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                ShellButton { emberShell: root.emberShell; onHoveredChanged: root.followAction(this, hovered, false); onActiveFocusChanged: root.followAction(this, activeFocus, true); theme: root.theme; text: "Cancel"; onClicked: root.store.cancelReply(root.entry.id) }
-                ShellButton { emberShell: root.emberShell; onHoveredChanged: root.followAction(this, hovered, false); onActiveFocusChanged: root.followAction(this, activeFocus, true); theme: root.theme; text: "Send"; selected: true; enabled: !!(root.store.drafts[root.entry.id] || "").trim(); onClicked: root.sendReply() }
+                ShellButton { theme: root.theme; text: "Cancel"; radius: height / 2; onClicked: root.store.cancelReply(root.entry.id) }
+                ShellButton { theme: root.theme; text: "Send"; selected: true; radius: height / 2; enabled: !!(root.store.drafts[root.entry.id] || "").trim(); onClicked: root.sendReply() }
             }
         }
     }

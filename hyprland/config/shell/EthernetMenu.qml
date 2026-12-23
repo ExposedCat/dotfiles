@@ -17,14 +17,6 @@ ColumnLayout {
         if (entered) interactionButton = button;
         else if (interactionButton === button) interactionButton = hoveredButton || focusedButton;
     }
-    readonly property Item emberTarget: {
-        const button = interactionButton || hoveredButton || focusedButton;
-        if (button && button.visible && (button.enabled || button.pending)) return button.emberSlot;
-        if (testing) return measure.emberSlot;
-        const count = connections.count;
-        for (let i = 0; i < count; i++) if (devices[i].connected) return connections.itemAt(i)?.statusSlot || null;
-        return null;
-    }
     property bool unavailable: false
     property var result: null
     property string phase: ""
@@ -66,13 +58,11 @@ ColumnLayout {
         model: root.unavailable ? [] : root.devices
         RowLayout {
             required property var modelData
-            property alias statusSlot: statusSlot
             Layout.fillWidth: true; spacing: 10
             Item {
-                implicitWidth: 34; implicitHeight: 34
-                Rectangle { anchors.fill: parent; radius: 10; color: root.theme.overviewButton }
-                EmberSlot { id: statusSlot; shell: root.shell; anchors.fill: parent; shapeRadius: 10; shapeOpacity: 0.28 }
-                ShellIcon { anchors.centerIn: parent; width: 22; height: 22; name: "ethernet-port"; tint: modelData.connected ? root.theme.overviewAccent : root.theme.overviewSecondary }
+                implicitWidth: 38; implicitHeight: 38
+                Rectangle { anchors.fill: parent; radius: modelData.connected ? 12 : 19; color: modelData.connected ? root.theme.primary : root.theme.surfaceContainerHighest }
+                ShellIcon { anchors.centerIn: parent; width: 20; height: 20; name: "ethernet-port"; tint: modelData.connected ? root.theme.primaryInk : root.theme.overviewSecondary }
             }
             Text { font: root.theme.textFont; text: modelData.state; color: root.theme.text }
             Text { Layout.fillWidth: true; visible: root.devices.length > 1; text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.theme.secondary; font: root.theme.textFont }
@@ -119,10 +109,10 @@ ColumnLayout {
         ShellButton {
             id: measure
             objectName: "network-measure"
-            theme: root.theme; emberShell: root.shell
+            theme: root.theme
             icon: "gauge"; pending: root.testing; enabled: !pending
             iconTint: root.theme.overviewInk
-            hint: "Measure internet speed"; implicitWidth: 40; implicitHeight: 40; radius: 10
+            hint: "Measure internet speed"; implicitWidth: 42; implicitHeight: 42; radius: 21
             onHoveredChanged: root.follow(this, true, hovered)
             onActiveFocusChanged: root.follow(this, false, activeFocus)
             onClicked: root.testSpeed()
