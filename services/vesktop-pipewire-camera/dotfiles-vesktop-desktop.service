@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep Vesktop user desktop entry patched with WebRtcPipeWireCamera
+ConditionPathExists=|/var/lib/flatpak/exports/share/applications/dev.vencord.Vesktop.desktop
+ConditionPathExists=|%h/.local/share/flatpak/exports/share/applications/dev.vencord.Vesktop.desktop
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/libexec/dotfiles/vesktop-desktop-patch

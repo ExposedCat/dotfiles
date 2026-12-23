@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Vesktop Flatpak desktop entry for updates
+
+[Path]
+PathChanged=/var/lib/flatpak/exports/share/applications/dev.vencord.Vesktop.desktop
+PathChanged=%h/.local/share/flatpak/exports/share/applications/dev.vencord.Vesktop.desktop
+Unit=dotfiles-vesktop-desktop.service
+
+[Install]
+WantedBy=default.target

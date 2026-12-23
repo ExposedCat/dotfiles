@@ -276,6 +276,9 @@ install -Dm0644 ./gtk/gtk.css "$config/gtk-4.0/gtk.css"
     '--talk-name=org.gtk.vfs.*' --filesystem=xdg-run/gvfsd \
     com.prusa3d.PrusaSlicer
 
+# Keep Vesktop's user desktop entry patched with WebRtcPipeWireCamera across Flatpak updates.
+./services/vesktop-pipewire-camera/manage install
+
 # Remove the retired Brevlada entry only after migration to the installed app ID.
 brevlada_old_autostart=$config/autostart/io.github.ExposedCat.Brevlada.desktop
 if "${host[@]}" flatpak info com.chipichapa.Brevlada >/dev/null 2>&1 \

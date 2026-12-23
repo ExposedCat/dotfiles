@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+app_id=dev.vencord.Vesktop
+flag=--enable-features=WebRtcPipeWireCamera
+target_dir=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+target=$target_dir/$app_id.desktop
+
+source=
+for candidate in \
+    "$HOME/.local/share/flatpak/exports/share/applications/$app_id.desktop" \
+    "/var/lib/flatpak/exports/share/applications/$app_id.desktop"; do
+    if [[ -f $candidate ]]; then
+        source=$candidate
+        break
+    fi
+done
+
+if [[ -z $source ]]; then
+    exit 0
+fi
+
+mkdir -p "$target_dir"
+tmp=$(mktemp "$target_dir/.$app_id.desktop.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+
+awk -v app_id="$app_id" -v flag="$flag" '
+/^Exec=/ {
+    if (index($0, flag) == 0) {
+        idx = index($0, app_id)
+        if (idx > 0) {
+            end = idx + length(app_id) - 1
+            $0 = substr($0, 1, end) " " flag substr($0, end + 1)
+        } else {
+            $0 = $0 " " flag
+        }
+    }
+}
+{ print }
+' "$source" > "$tmp"
+
+if [[ -f $target ]] && cmp -s -- "$tmp" "$target"; then
+    exit 0
+fi
+
+chmod 0644 "$tmp"
+mv -f -- "$tmp" "$target"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$target_dir" || true
+fi
