@@ -9,11 +9,162 @@ Item {
     property real scrollBottomPadding: 0
     implicitHeight: mainCol.implicitHeight
     readonly property var cam: shell.camera
-    readonly property var backgroundChoices: [
-        {key: "studio", label: "Studio"},
-        {key: "chroma", label: "Chroma"},
-        {key: "transparent", label: "Clear"}
-    ]
+
+    function bgLabel(key) {
+        if (key === "chroma") return "Chroma";
+        if (key === "transparent") return "Clear";
+        return "Studio";
+    }
+
+    component BentoTile: Rectangle {
+        id: tile
+        property string iconName: ""
+        property string label: ""
+        property bool active: false
+        signal activated()
+        readonly property bool hovered: tileMouse.containsMouse || activeFocus
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.minimumWidth: 0
+        implicitHeight: 88
+        radius: active ? 20 : hovered ? 22 : 26
+        color: active ? root.theme.primary
+            : hovered ? root.theme.surfaceContainerHighest
+            : root.theme.surfaceContainerHigh
+        Behavior on color { ColorAnimation { duration: 150 } }
+        Behavior on radius { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
+
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.checkable: true
+        Accessible.checked: active
+        Accessible.onPressAction: activated()
+        Keys.onReturnPressed: activated()
+        Keys.onSpacePressed: activated()
+
+        MouseArea {
+            id: tileMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: tile.activated()
+        }
+
+        ColumnLayout {
+            anchors { fill: parent; margins: 14 }
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                ShellIcon {
+                    Layout.preferredWidth: 22; Layout.preferredHeight: 22
+                    name: tile.iconName
+                    tint: tile.active ? root.theme.primaryInk : root.theme.overviewInk
+                }
+                Item { Layout.fillWidth: true }
+                ShellIcon {
+                    visible: tile.active
+                    Layout.preferredWidth: 18; Layout.preferredHeight: 18
+                    name: "check"
+                    tint: root.theme.primaryInk
+                }
+            }
+
+            Item { Layout.fillHeight: true }
+
+            Text {
+                Layout.fillWidth: true
+                text: tile.label
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: root.theme.fontFamily
+                font.pixelSize: 18
+                font.weight: tile.active ? Font.Bold : Font.DemiBold
+                color: tile.active ? root.theme.primaryInk : root.theme.overviewInk
+            }
+        }
+    }
+
+    component SegmentedRow: Rectangle {
+        id: seg
+        property string iconName: ""
+        property string label: ""
+        property string valueText: ""
+        property bool selected: false
+        property bool isFirst: true
+        property bool isLast: true
+        signal activated()
+        readonly property bool hovered: segMouse.containsMouse || activeFocus
+
+        Layout.fillWidth: true
+        implicitHeight: 54
+        topLeftRadius: hovered ? 16 : isFirst ? 20 : 6
+        topRightRadius: topLeftRadius
+        bottomLeftRadius: hovered ? 16 : isLast ? 20 : 6
+        bottomRightRadius: bottomLeftRadius
+        color: selected ? root.theme.primaryContainer
+            : hovered ? root.theme.surfaceContainerHighest
+            : root.theme.surfaceContainerHigh
+        Behavior on color { ColorAnimation { duration: 140 } }
+        Behavior on topLeftRadius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+        Behavior on bottomLeftRadius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.onPressAction: activated()
+        Keys.onReturnPressed: activated()
+        Keys.onSpacePressed: activated()
+
+        RowLayout {
+            anchors { fill: parent; leftMargin: 16; rightMargin: 16 }
+            spacing: 12
+
+            ShellIcon {
+                Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                name: seg.iconName
+                tint: seg.selected ? root.theme.primary : root.theme.overviewSecondary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: seg.label
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: root.theme.fontFamily
+                font.pixelSize: 19
+                font.weight: seg.selected ? Font.DemiBold : Font.Normal
+                color: seg.selected ? root.theme.primaryContainerInk : root.theme.overviewInk
+            }
+
+            Text {
+                visible: seg.valueText.length > 0
+                text: seg.valueText
+                textFormat: Text.PlainText
+                font.family: root.theme.fontFamily
+                font.pixelSize: 17
+                color: root.theme.secondary
+            }
+
+            ShellIcon {
+                visible: seg.selected
+                Layout.preferredWidth: 19; Layout.preferredHeight: 19
+                name: "check"
+                tint: root.theme.primary
+            }
+        }
+
+        MouseArea {
+            id: segMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: seg.activated()
+        }
+    }
 
     ColumnLayout {
         id: mainCol
@@ -49,12 +200,6 @@ Item {
                         ? root.theme.primaryContainerInk : root.theme.overviewInk
                 }
 
-                Spinner {
-                    visible: root.cam.busy
-                    running: visible
-                    Layout.preferredWidth: 18; Layout.preferredHeight: 18
-                }
-
                 Switch {
                     id: cameraSwitch
                     objectName: "camera-power"
@@ -62,7 +207,6 @@ Item {
                     implicitWidth: 52; implicitHeight: 30; padding: 0
                     hoverEnabled: true
                     checked: root.cam.waytuberEnabled
-                    enabled: !root.cam.busy
                     Accessible.name: "Virtual camera"
                     onToggled: {
                         if (checked !== root.cam.waytuberEnabled) root.cam.setCameraEnabled(checked);
@@ -90,145 +234,97 @@ Item {
             }
         }
 
-        RowLayout {
+        GridLayout {
             visible: root.cam.waytuberActive
             Layout.fillWidth: true
-            spacing: 8
+            columns: 3
+            columnSpacing: 10
+            rowSpacing: 10
 
-            PillComboBox {
-                id: modelBox
-                objectName: "camera-model"
-                theme: root.theme
-                Layout.fillWidth: true
+            BentoTile {
+                iconName: root.cam.faceCamEnabled ? "eye" : "eye-off"
+                label: "Face"
+                active: root.cam.faceCamEnabled
+                onActivated: root.cam.toggleFaceCam()
+            }
+
+            BentoTile {
+                iconName: root.cam.micEnabled ? "mic" : "mic-off"
+                label: "Mic"
+                active: root.cam.micEnabled
+                onActivated: root.cam.toggleMic()
+            }
+
+            BentoTile {
+                iconName: "activity"
+                label: "VMC"
+                active: root.cam.vmcEnabled
+                onActivated: root.cam.toggleVmc()
+            }
+        }
+
+        ColumnLayout {
+            visible: root.cam.waytuberActive
+            Layout.fillWidth: true
+            spacing: 3
+
+            Repeater {
                 model: root.cam.models
-                optionLabel: item => item.name
-                displayText: root.cam.activeModelName || "No models"
-                emptyText: "No models"
-                currentIndex: {
-                    const list = root.cam.models || [];
-                    for (let i = 0; i < list.length; ++i) {
-                        if (list[i].id === root.cam.activeModelId) return i;
-                    }
-                    return -1;
-                }
-                enabled: !root.cam.busy && root.cam.models.length > 0
-                onActivated: index => {
-                    const item = root.cam.models[index];
-                    if (item && item.id !== root.cam.activeModelId) {
-                        root.cam.loadModel(item.source || item.id);
-                    }
+                SegmentedRow {
+                    required property int index
+                    required property var modelData
+                    iconName: "video"
+                    label: modelData.name
+                    selected: modelData.id === root.cam.activeModelId
+                    isFirst: index === 0
+                    isLast: false
+                    onActivated: root.cam.loadModel(modelData)
                 }
             }
 
-            ShellButton {
-                objectName: "camera-pick"
-                theme: root.theme
-                icon: "folder"
-                iconTint: root.theme.overviewInk
-                hint: "Load model file"
-                implicitWidth: 42; implicitHeight: 42; radius: 21
-                color: hovered || activeFocus ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
-                onClicked: root.cam.pickModel()
+            SegmentedRow {
+                iconName: "folder"
+                label: "Load model…"
+                isFirst: root.cam.models.length === 0
+                isLast: false
+                onActivated: root.cam.pickModel()
             }
 
-            ShellButton {
-                objectName: "camera-reset-pose"
-                theme: root.theme
-                icon: "rotate-cw"
-                iconTint: root.theme.overviewInk
-                hint: "Reset pose"
-                implicitWidth: 42; implicitHeight: 42; radius: 21
-                color: hovered || activeFocus ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
-                enabled: !root.cam.busy
-                onClicked: root.cam.resetPose()
-            }
-        }
-
-        RowLayout {
-            visible: root.cam.waytuberActive
-            Layout.fillWidth: true
-            spacing: 8
-
-            PillToggle {
-                theme: root.theme
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                selected: root.cam.faceCamEnabled
-                enabled: !root.cam.busy
-                text: "Face"
-                onClicked: root.cam.setTracking({face: !root.cam.faceCamEnabled})
+            SegmentedRow {
+                iconName: "sun"
+                label: "Background"
+                valueText: root.bgLabel(root.cam.backgroundKey)
+                isFirst: false
+                isLast: false
+                onActivated: root.cam.cycleBackground()
             }
 
-            PillToggle {
-                theme: root.theme
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                selected: root.cam.micEnabled
-                enabled: !root.cam.busy
-                text: "Mic"
-                onClicked: root.cam.setTracking({mic: !root.cam.micEnabled})
-            }
-
-            PillToggle {
-                theme: root.theme
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                selected: root.cam.vmcEnabled
-                enabled: !root.cam.busy
-                text: "VMC"
-                onClicked: root.cam.setTracking({vmc: !root.cam.vmcEnabled})
+            SegmentedRow {
+                iconName: "rotate-cw"
+                label: "Reset pose"
+                isFirst: false
+                isLast: true
+                onActivated: root.cam.resetPose()
             }
         }
 
-        RowLayout {
-            visible: root.cam.waytuberActive
-            Layout.fillWidth: true
-            spacing: 8
-
-            PillComboBox {
-                id: exprBox
-                objectName: "camera-expression"
-                theme: root.theme
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                model: root.cam.expressions
-                displayText: root.cam.activeExpression
-                currentIndex: Math.max(0, root.cam.expressions.indexOf(root.cam.activeExpression))
-                enabled: !root.cam.busy && root.cam.expressions.length > 0
-                onActivated: index => root.cam.setExpression(root.cam.expressions[index])
-            }
-
-            PillComboBox {
-                id: bgBox
-                objectName: "camera-background"
-                theme: root.theme
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                model: root.backgroundChoices
-                optionLabel: item => item.label
-                displayText: {
-                    const hit = root.backgroundChoices.find(c => c.key === root.cam.backgroundKey);
-                    return hit ? hit.label : "Studio";
-                }
-                currentIndex: Math.max(0, root.backgroundChoices.findIndex(c => c.key === root.cam.backgroundKey))
-                enabled: !root.cam.busy
-                onActivated: index => root.cam.setBackground(root.backgroundChoices[index].key)
-            }
-        }
-
-        Text {
+        ColumnLayout {
             visible: !root.cam.waytuberActive && root.cam.cameraInUse
             Layout.fillWidth: true
-            text: root.cam.activeCameraNames.join(", ")
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            font: root.theme.textFont
-            color: root.theme.secondary
-        }
+            spacing: 3
 
-        Text {
-            visible: root.cam.error.length > 0
-            Layout.fillWidth: true
-            text: root.cam.error
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            font: root.theme.textFont
-            color: root.theme.red
+            Repeater {
+                model: root.cam.activeCameraNames
+                SegmentedRow {
+                    required property int index
+                    required property string modelData
+                    iconName: "video"
+                    label: modelData
+                    selected: true
+                    isFirst: index === 0
+                    isLast: index === root.cam.activeCameraNames.length - 1
+                }
+            }
         }
     }
 }

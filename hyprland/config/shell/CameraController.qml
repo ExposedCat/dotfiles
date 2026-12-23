@@ -31,8 +31,8 @@ Scope {
     property var models: []
     property string activeExpression: "neutral"
     property bool micEnabled: false
-    property real micThreshold: 0.025
-    property real micGain: 5.5
+    property real micThreshold: 0.008
+    property real micGain: 14.0
     property bool vmcEnabled: false
     property int vmcPort: 39539
     property bool faceCamEnabled: false
@@ -42,8 +42,7 @@ Scope {
     property int camFps: 30
     property bool camLazyRender: true
     property string backgroundKey: "studio"
-    property bool busy: false
-    property string error: ""
+    property double ignorePollUntil: 0
 
     readonly property bool indicatorVisible: cameraInUse || waytuberActive
     readonly property string summary: {
@@ -56,8 +55,9 @@ Scope {
         return "Camera";
     }
 
-    function applyStatus(status) {
+    function applyStatus(status, fromPoll) {
         if (!status || typeof status !== "object") return;
+        if (fromPoll && Date.now() < ignorePollUntil) return;
         const nextActive = !!status.running;
         if (waytuberActive !== nextActive) waytuberActive = nextActive;
         const nextEnabled = !!status.camera_enabled;
@@ -99,7 +99,6 @@ Scope {
                 : (bg.r === 0 && bg.g === 255 && bg.b === 0 && bg.a === 255) ? "chroma" : "studio";
             if (backgroundKey !== nextBg) backgroundKey = nextBg;
         }
-        error = "";
     }
 
     function decodeBusctlJson(raw) {
@@ -112,7 +111,7 @@ Scope {
         if (fixture) {
             const fx = fixtureData.waytuber;
             if (fx) {
-                applyStatus(fx.status || fx);
+                applyStatus(fx.status || fx, false);
                 const nextModels = fx.models || [];
                 if (JSON.stringify(models) !== JSON.stringify(nextModels)) models = nextModels;
             } else {
@@ -131,31 +130,34 @@ Scope {
         if (!modelsReader.running) modelsReader.running = true;
     }
 
-    function runAction(args, refreshModelListAfter) {
+    function dispatch(args) {
         if (fixture) {
             shell.fixtureEvent("camera", {args: args});
             return;
         }
-        if (actionRunner.running) return;
-        error = "";
-        busy = true;
-        actionRunner.refreshModelsAfter = !!refreshModelListAfter;
-        actionRunner.command = [
-            "busctl", "--user", "-j", "call",
+        ignorePollUntil = Date.now() + 900;
+        Quickshell.execDetached([
+            "busctl", "--user", "call",
             "io.github.waytuber.Daemon",
             "/io/github/waytuber/Daemon",
             "io.github.waytuber.Daemon"
-        ].concat(args);
-        actionRunner.running = true;
+        ].concat(args));
+        postActionSync.restart();
     }
 
     function setCameraEnabled(enabled) {
-        runAction(["SetCameraEnabled", "b", enabled ? "true" : "false"], false);
+        waytuberEnabled = !!enabled;
+        dispatch(["SetCameraEnabled", "b", enabled ? "true" : "false"]);
     }
 
-    function loadModel(spec) {
-        if (!spec) return;
-        runAction(["LoadModel", "s", spec], true);
+    function loadModel(model) {
+        if (!model) return;
+        activeModelId = model.id || "";
+        activeModelName = model.name || "";
+        if (Array.isArray(model.expressions) && model.expressions.length > 0) {
+            expressions = model.expressions;
+        }
+        dispatch(["LoadModel", "s", model.source || model.id]);
     }
 
     function pickModel() {
@@ -174,41 +176,55 @@ Scope {
     }
 
     function setExpression(name) {
-        if (!name || name === activeExpression) return;
-        runAction(["SetExpression", "s", name, "d", "1.0", "b", "true"], false);
+        if (!name) return;
+        activeExpression = name;
+        dispatch(["SetExpression", "s", name, "d", "1.0", "b", "true"]);
     }
 
-    function setTracking(patch) {
-        const mic = patch.mic !== undefined ? patch.mic : micEnabled;
-        const vmc = patch.vmc !== undefined ? patch.vmc : vmcEnabled;
-        const face = patch.face !== undefined ? patch.face : faceCamEnabled;
-        const idle = patch.idle !== undefined ? patch.idle : idleEnabled;
-        runAction([
+    function toggleFaceCam() {
+        faceCamEnabled = !faceCamEnabled;
+        sendTracking();
+    }
+
+    function toggleMic() {
+        micEnabled = !micEnabled;
+        sendTracking();
+    }
+
+    function toggleVmc() {
+        vmcEnabled = !vmcEnabled;
+        sendTracking();
+    }
+
+    function sendTracking() {
+        dispatch([
             "ConfigureTracking", "bddbqbb",
-            mic ? "true" : "false",
+            micEnabled ? "true" : "false",
             String(micThreshold),
             String(micGain),
-            vmc ? "true" : "false",
+            vmcEnabled ? "true" : "false",
             String(vmcPort),
-            face ? "true" : "false",
-            idle ? "true" : "false"
-        ], false);
+            faceCamEnabled ? "true" : "false",
+            idleEnabled ? "true" : "false"
+        ]);
     }
 
-    function setBackground(bgName) {
-        if (!bgName || bgName === backgroundKey) return;
-        runAction([
+    function cycleBackground() {
+        const order = ["studio", "chroma", "transparent"];
+        const next = order[(order.indexOf(backgroundKey) + 1) % order.length];
+        backgroundKey = next;
+        dispatch([
             "ConfigureCamera", "uuusb",
             String(camWidth),
             String(camHeight),
             String(camFps),
-            bgName,
+            next,
             camLazyRender ? "true" : "false"
-        ], false);
+        ]);
     }
 
     function resetPose() {
-        runAction(["ResetPose"], false);
+        dispatch(["ResetPose"]);
     }
 
     onCameraSourcesChanged: {
@@ -234,6 +250,16 @@ Scope {
         id: probeDelay
         interval: 250
         onTriggered: root.refresh()
+    }
+
+    Timer {
+        id: postActionSync
+        interval: 600
+        onTriggered: {
+            root.ignorePollUntil = 0;
+            root.refresh();
+            root.refreshModels();
+        }
     }
 
     Timer {
@@ -265,7 +291,7 @@ Scope {
                     const data = root.decodeBusctlJson(text);
                     if (data) {
                         const wasActive = root.waytuberActive;
-                        root.applyStatus(data);
+                        root.applyStatus(data, true);
                         if (!wasActive || root.models.length === 0) root.refreshModels();
                     }
                 } catch (e) {
@@ -300,33 +326,6 @@ Scope {
                     }
                 } catch (e) {}
             }
-        }
-    }
-
-    Process {
-        id: actionRunner
-        property bool refreshModelsAfter: false
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    const parsed = root.decodeBusctlJson(text);
-                    if (parsed && typeof parsed.running === "boolean") {
-                        root.applyStatus(parsed);
-                    }
-                } catch (e) {}
-            }
-        }
-        stderr: StdioCollector {
-            onStreamFinished: {
-                const msg = text.trim();
-                if (msg) root.error = msg;
-            }
-        }
-        onExited: (code, status) => {
-            root.busy = false;
-            if (code === 0) root.error = "";
-            root.refresh();
-            if (refreshModelsAfter) root.refreshModels();
         }
     }
 
