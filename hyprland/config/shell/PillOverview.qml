@@ -174,6 +174,14 @@ Item {
             onClicked: root.shell.audio.toggleActiveMics()
         }
         Control {
+            objectName: "pillOverviewCamera"
+            visible: root.shell.camera.indicatorVisible
+            icon: root.shell.camera.cameraInUse || root.shell.camera.waytuberEnabled ? "video" : "video-off"
+            selected: root.shell.camera.cameraInUse || root.shell.camera.waytuberEnabled
+            hint: root.shell.camera.summary
+            onClicked: root.panelRequested("camera")
+        }
+        Control {
             objectName: "pillOverviewScreenSharing"
             visible: root.shell.screenSharing
             selected: true

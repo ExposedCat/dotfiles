@@ -20,6 +20,7 @@ ShellRoot {
     property real panelOriginWidth: 56
     property alias bluetooth: bluetoothController
     property alias vpn: vpnController
+    property alias camera: cameraController
     property var panelScreen: null
     property alias layout: keyboardLayoutController.layout
     property alias keyboard: keyboardLayoutController.keyboard
@@ -137,6 +138,7 @@ ShellRoot {
     }
     BluetoothController { id: bluetoothController; shell: root }
     VpnController { id: vpnController; shell: root }
+    CameraController { id: cameraController; shell: root }
     Agenda { id: agenda; shell: root }
     Weather { id: weather; shell: root }
     property string wallpaperSource: "wallpaper.jpg"
@@ -211,7 +213,7 @@ ShellRoot {
     }
     IpcHandler {
         target: "shell"
-        function toggle(panel: string): void { if (["launcher", "notifications", "calendar", "power", "connections", "ethernet", "bluetooth", "vpn", "media", "mixer", "system", "weather"].includes(panel)) root.toggle(panel); }
+        function toggle(panel: string): void { if (["launcher", "notifications", "calendar", "power", "connections", "ethernet", "bluetooth", "vpn", "camera", "media", "mixer", "system", "weather"].includes(panel)) root.toggle(panel); }
         function clipboard(position: string): void {
             try { clipboardPopup.toggle(JSON.parse(position)); }
             catch (error) { console.warn("Invalid clipboard position:", error); }
@@ -234,7 +236,7 @@ ShellRoot {
             players.action(players.player, action);
             return "handled";
         }
-        function status(): string { return JSON.stringify({pill: bar.pillState, lastGesture: root.lastGesture, pillHidden: root.pillHidden, panel: root.panel, unread: notifications.unread, dnd: notifications.dnd, popups: notifications.popups.length, notifications: notifications.entries.length, volume: sound.volume, muted: sound.muted, osd: osd.visible, osdKind: osd.kind, osdLevel: osd.level, osdOutput: osd.output, layout: root.layout, screenSharing: root.screenSharing, fixture: root.fixture, polkit: !!(authenticationController.agent && authenticationController.agent.isRegistered)}); }
+        function status(): string { return JSON.stringify({pill: bar.pillState, lastGesture: root.lastGesture, pillHidden: root.pillHidden, panel: root.panel, unread: notifications.unread, dnd: notifications.dnd, popups: notifications.popups.length, notifications: notifications.entries.length, volume: sound.volume, muted: sound.muted, osd: osd.visible, osdKind: osd.kind, osdLevel: osd.level, osdOutput: osd.output, layout: root.layout, screenSharing: root.screenSharing, cameraInUse: cameraController.cameraInUse, waytuberActive: cameraController.waytuberActive, fixture: root.fixture, polkit: !!(authenticationController.agent && authenticationController.agent.isRegistered)}); }
     }
     FileView { id: fixtureFile; path: Quickshell.env("DOTFILES_SHELL_FIXTURE") || ""; blockLoading: true; watchChanges: root.fixture; printErrors: false; onFileChanged: reload(); onLoaded: root.loadFixture() }
     Component.onCompleted: { loadFixture(); if (!fixture) appIndex.refresh(); }
