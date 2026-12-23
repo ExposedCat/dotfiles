@@ -7,7 +7,6 @@ import "CaptureGeometry.js" as Geometry
 
 Scope {
     id: root
-    ShellTheme { id: typography }
     property bool persistent: false
     property bool active: false
     property bool opening: false
@@ -45,7 +44,7 @@ Scope {
     property var draft: null
     property bool dragging: false
     property string tool: ""
-    property color ink: "#cc7855"
+    property color ink: "#e27c85"
     property var preferences: ({})
     property string savedPreferences: ""
     readonly property var desktopBounds: data.outputs.length ? Geometry.bounds(data.outputs) : ({x: 0, y: 0, width: 0, height: 0})

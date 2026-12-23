@@ -4,6 +4,7 @@ import QtQuick.Effects
 
 Item {
     id: root
+    PillTheme { id: theme }
     required property var controller
     required property var screen
     readonly property var rect: controller.flashRect
@@ -154,9 +155,9 @@ Item {
             x0: frame.x0; y0: frame.y0; x1: frame.x1; y1: frame.y1
             radius: frame.radius
             p0: frame.p0; p1: frame.p1; p2: frame.p2
-            baseColor: "#c8cc7855"
-            shoulderColor: "#f0e89b76"
-            crestColor: "#fffff4ea"
+            baseColor: Qt.alpha(theme.secondaryRole, 0.72)
+            shoulderColor: Qt.alpha(theme.primary, 0.94)
+            crestColor: "#fffcf8f7"
             layer.enabled: root.animating
             layer.textureSize: Qt.size(
                 Math.max(16, Math.min(1280, Math.round(width / 2))),

@@ -76,7 +76,7 @@ Item {
     ClippingRectangle {
         visible: root.blurIndex >= 0 && root.blurWidth > 0 && root.blurHeight > 0
         x: root.blurX; y: root.blurY; width: root.blurWidth; height: root.blurHeight
-        radius: Math.min(8, width / 2, height / 2)
+        radius: Math.min(12, width / 2, height / 2)
         color: "transparent"
         MultiEffect {
             x: root.sampleRect.x - root.blurX; y: root.sampleRect.y - root.blurY
