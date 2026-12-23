@@ -35,6 +35,7 @@ ShellTheme {
     readonly property color errorInk: "#45181e"
     readonly property color errorContainer: "#582f34"
     readonly property color errorContainerInk: "#fadfe2"
+    readonly property color greenInk: "#1e2e16"
     readonly property color weatherBadge: "#f0cfa8"
     readonly property color weatherBadgeInk: "#3d2610"
 

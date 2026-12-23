@@ -78,7 +78,8 @@ PanelWindow {
     readonly property bool feedbackReveal: valueFeedbackVisible && pillConcealed
     readonly property real feedbackLeft: workspaceFeedbackVisible ? workspaceWing.naturalWidth + 14 : 0
     readonly property int valueFeedbackGap: 14
-    readonly property real feedbackRight: valueFeedbackVisible && !feedbackReveal ? valueWing.naturalWidth + valueFeedbackGap : 0
+    readonly property real feedbackRight: valueFeedbackVisible && !feedbackReveal
+        ? valueWing.naturalWidth + valueFeedbackGap + (sideInset - compactRightInset) : 0
     onPillConcealedChanged: { if (pillConcealed) trayMenu.visible = false; }
     onWorkspaceEmptyChanged: {
         trayMenu.visible = false;
@@ -187,20 +188,26 @@ PanelWindow {
     readonly property real clockCenter: Math.round((width - compactContentWidth) / 2) + compactClockWidth / 2
     readonly property real layoutLeft: clockCenter + compactClockWidth / 2 + clockGap
     readonly property int notificationGap: 8
-    readonly property int notificationSlot: 30
+    readonly property int notificationCompactWidth: notificationsMuted ? 24 : Math.max(24, notificationDot.width)
     readonly property bool hasNotifications: shell.notifications.entries.length > 0
     readonly property bool hasUnreadNotifications: shell.notifications.unread > 0
     readonly property int notificationCount: shell.notifications.unread > 0 ? shell.notifications.unread : shell.notifications.entries.length
     readonly property bool notificationsMuted: shell.notifications.dnd
     readonly property bool showNotificationIndicator: notificationsMuted || hasNotifications
-    readonly property int notificationSpace: showNotificationIndicator ? notificationSlot : 0
-    readonly property int privacyGap: 6
-    readonly property int privacyButtonWidth: 28
-    readonly property int privacyButtonSpacing: 4
+    readonly property int notificationSpace: showNotificationIndicator ? notificationGap + notificationCompactWidth : 0
+    readonly property int privacyGap: 8
+    readonly property int privacyButtonWidth: 30
+    readonly property int privacyIconSize: 18
+    readonly property int privacyButtonSpacing: 6
+    readonly property int privacyRightInset: Math.round((headerHeight - privacyButtonWidth) / 2)
+    readonly property bool cameraLive: shell.camera.cameraInUse || shell.camera.waytuberStreaming
     readonly property int privacyCount: Number(shell.audio.micInUse) + Number(shell.camera.indicatorVisible) + Number(shell.screenSharing)
     readonly property int privacySpace: privacyCount > 0 ? privacyGap + privacyCount * privacyButtonWidth + (privacyCount - 1) * privacyButtonSpacing : 0
     readonly property int compactRightSpace: privacySpace + notificationSpace
-    readonly property real compactWidth: Math.ceil((compactContentWidth + 32 + compactRightSpace) / 2) * 2
+    readonly property int compactRightInset: privacyCount > 0 ? privacyRightInset : sideInset
+    readonly property real compactBaseWidth: 2 * sideInset + compactContentWidth
+    readonly property real compactWidth: Math.ceil((sideInset + compactContentWidth + compactRightSpace + compactRightInset) / 2) * 2
+    readonly property real compactRightExtra: compactWidth - compactBaseWidth
     readonly property real valueFeedbackWidth: 2 * sideInset + notificationSpace + valueWing.naturalWidth
     readonly property real popupWidth: Math.min(width - 24, 2 * overviewInset + Math.ceil(overview.implicitWidth / 2) * 2)
     readonly property real popupX: desktopExpanded ? Math.round((width - popupWidth) / 2)
@@ -223,7 +230,7 @@ PanelWindow {
     readonly property rect targetGeometry: Qt.rect(
         pinnedLauncher ? launcherPosition.x : popupOpen ? popupX
             : (width - targetWidth) / 2 + (!expanded && !hiddenPanelVisible && !feedbackReveal
-                ? (compactRightSpace + feedbackRight - feedbackLeft) / 2 : 0),
+                ? (compactRightExtra + feedbackRight - feedbackLeft) / 2 : 0),
         targetY, targetWidth, targetHeight)
     property rect animatedGeometry: targetGeometry
     Behavior on animatedGeometry {
@@ -507,7 +514,7 @@ PanelWindow {
                     readonly property real expandedX: bar.popupX + bar.popupWidth - bar.overviewInset - expandedSize - pill.x
                     x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
                     y: Math.round(5 + 17 * bar.detailsOpacity)
-                    width: Math.round(24 + (expandedSize - 24) * bar.detailsOpacity)
+                    width: Math.round(bar.notificationCompactWidth + (expandedSize - bar.notificationCompactWidth) * bar.detailsOpacity)
                     height: Math.round(32 + (expandedSize - 32) * bar.detailsOpacity)
                     radius: hovered || activeFocus ? 17 : height / 2
                     color: Qt.alpha(hovered || activeFocus ? colors.surfaceContainerHighest : colors.primaryContainer, bar.detailsOpacity)
@@ -534,6 +541,7 @@ PanelWindow {
                         visible: opacity > 0
                     }
                     Rectangle {
+                        id: notificationDot
                         objectName: "pillNotificationDot"
                         readonly property int badgeH: 23
                         width: Math.max(badgeH, badgeLabel.implicitWidth + 12)
@@ -565,36 +573,46 @@ PanelWindow {
                 }
                 Row {
                     x: layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
-                    y: 6; spacing: bar.privacyButtonSpacing
+                    y: bar.privacyRightInset
+                    spacing: bar.privacyButtonSpacing
                     opacity: 1 - bar.detailsOpacity
                     visible: !bar.feedbackReveal && opacity > 0
                     enabled: opacity > 0.5
-                    ShellButton {
+                    PillPrivacyButton {
                         objectName: "pillMicrophoneIndicator"
                         visible: bar.shell.audio.micInUse
-                        theme: colors; width: bar.privacyButtonWidth; height: bar.privacyButtonWidth; radius: width / 2
-                        color: colors.primaryContainer; iconTint: colors.primaryContainerInk; iconSize: 14
-                        icon: bar.shell.audio.activeMicsMuted ? "mic-off" : "mic"
+                        theme: colors
+                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
+                        iconSize: bar.privacyIconSize
+                        badgeColor: bar.shell.audio.activeMicsMuted ? colors.compactChipSurface : colors.tertiary
+                        iconTint: bar.shell.audio.activeMicsMuted ? colors.compactInk : colors.tertiaryInk
+                        icon: bar.shell.audio.activeMicsMuted ? "mic-off-solid" : "mic-solid"
                         hint: bar.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
                         onClicked: bar.shell.audio.toggleActiveMics()
                     }
-                    ShellButton {
+                    PillPrivacyButton {
                         objectName: "pillCameraIndicator"
                         visible: bar.shell.camera.indicatorVisible
-                        theme: colors; width: bar.privacyButtonWidth; height: bar.privacyButtonWidth; radius: width / 2
-                        color: bar.shell.camera.cameraInUse ? colors.primaryContainer : colors.compactChipSurface
-                        iconTint: bar.shell.camera.cameraInUse ? colors.primaryContainerInk : colors.compactInk
-                        iconSize: 14
-                        icon: bar.shell.camera.cameraInUse || bar.shell.camera.waytuberEnabled ? "video" : "video-off"
+                        theme: colors
+                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
+                        iconSize: bar.privacyIconSize
+                        badgeColor: bar.cameraLive ? colors.green : colors.compactChipSurface
+                        iconTint: bar.cameraLive ? colors.greenInk
+                            : bar.shell.camera.waytuberEnabled ? colors.compactInk : Qt.alpha(colors.compactInk, 0.72)
+                        icon: bar.cameraLive || bar.shell.camera.waytuberEnabled ? "video-solid" : "video-off-solid"
                         hint: bar.shell.camera.summary
                         onClicked: bar.openPanel("camera")
                     }
-                    ShellButton {
+                    PillPrivacyButton {
                         objectName: "pillScreenSharingIndicator"
                         visible: bar.shell.screenSharing
-                        theme: colors; width: bar.privacyButtonWidth; height: bar.privacyButtonWidth; radius: width / 2
-                        color: colors.primaryContainer; iconTint: colors.primaryContainerInk; iconSize: 14
-                        icon: "screen-share"; hint: "Stop screen sharing"
+                        theme: colors
+                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
+                        iconSize: bar.privacyIconSize
+                        badgeColor: colors.errorRole
+                        iconTint: colors.errorInk
+                        icon: "screen-share-solid"
+                        hint: "Stop screen sharing"
                         onClicked: bar.shell.stopScreenSharing()
                     }
                 }
