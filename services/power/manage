@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(realpath "${BASH_SOURCE[0]}")
+source_dir=$(dirname "$script")
+
+case "$#:${1:-}" in
+    1:install|1:dump|2:dump) ;;
+    *) echo "Usage: $0 install | dump [DIRECTORY]" >&2; exit 2 ;;
+esac
+
+if [[ -e /run/.containerenv || -e /.dockerenv ]]; then
+    exec distrobox-host-exec bash "$script" "$@"
+fi
+
+modules_config=/etc/modules-load.d/nct6775.conf
+ppd_config=/etc/tuned/ppd.conf
+profile_dir=/etc/tuned/profiles/dotfiles-server
+profile_conf=$profile_dir/tuned.conf
+profile_script=$profile_dir/script.sh
+
+if [[ $1 == dump ]]; then
+    output=${2:-$source_dir}
+    for source in "$modules_config" "$ppd_config" "$profile_conf" "$profile_script"; do
+        [[ -r $source ]] || { echo "Cannot read $source" >&2; exit 1; }
+    done
+    cp "$modules_config" "$ppd_config" "$profile_conf" "$profile_script" "$output/"
+    chmod +x "$output/script.sh"
+    exit 0
+fi
+
+if (( EUID != 0 )); then
+    exec sudo bash "$script" "$@"
+fi
+
+install -d -m 0755 /etc/modules-load.d /etc/tuned "$profile_dir"
+install -o root -g root -m 0644 "$source_dir/nct6775.conf" "$modules_config"
+install -o root -g root -m 0644 "$source_dir/ppd.conf" "$ppd_config"
+install -o root -g root -m 0644 "$source_dir/tuned.conf" "$profile_conf"
+install -o root -g root -m 0755 "$source_dir/script.sh" "$profile_script"
+if command -v restorecon >/dev/null; then
+    restorecon -R "$modules_config" "$ppd_config" "$profile_dir"
+fi
+modprobe nct6775
+systemctl restart tuned.service tuned-ppd.service
+echo 'Quiet server power profile and nct6775 fan control installed.'

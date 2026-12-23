@@ -1,11 +1,15 @@
 use crate::util::*;
 use anyhow::{Context, Result, bail};
 use gio::prelude::*;
+use glib::variant::ToVariant;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
     path::PathBuf,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -39,29 +43,205 @@ pub fn main(args: &[String]) -> Result<()> {
         "brightness-list" => emit(&brightness_list()?),
         "brightness-set" => emit(&brightness_set(arg(args, 1)?, arg(args, 2)?.parse()?)?),
         "speed-test" => speed_test(),
-        "power" => {
-            let command: &[&str] = match arg(args, 1)? {
-                "lock" => &[
-                    "systemd-run",
-                    "--user",
-                    "--collect",
-                    "--quiet",
-                    "--unit=dotfiles-hyprland-lock",
-                    "--property=PartOf=graphical-session.target",
-                    "/usr/bin/hyprlock",
-                    "--no-fade-in",
-                ],
-                "logout" => &["uwsm", "stop"],
-                "suspend" => &["systemctl", "suspend"],
-                "reboot" => &["systemctl", "reboot"],
-                "poweroff" => &["systemctl", "poweroff"],
-                _ => bail!("Unknown power action"),
-            };
-            run(command)?;
-            Ok(())
-        }
+        "server-watch" => server_watch(),
+        "power" => match arg(args, 1)? {
+            "server" => server_mode(),
+            action => {
+                let command: &[&str] = match action {
+                    "lock" => &[
+                        "systemd-run",
+                        "--user",
+                        "--collect",
+                        "--quiet",
+                        "--unit=dotfiles-hyprland-lock",
+                        "--property=PartOf=graphical-session.target",
+                        "/usr/bin/hyprlock",
+                        "--no-fade-in",
+                    ],
+                    "logout" => &["uwsm", "stop"],
+                    "suspend" => &["systemctl", "suspend"],
+                    "reboot" => &["systemctl", "reboot"],
+                    "poweroff" => &["systemctl", "poweroff"],
+                    _ => bail!("Unknown power action"),
+                };
+                run(command)?;
+                Ok(())
+            }
+        },
         x => bail!("Unknown shell action: {x}"),
     }
+}
+fn parse_cursor_pos(output: &str) -> Option<(i32, i32)> {
+    let (x, y) = output.trim().split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+fn wait_for_cursor_settle<F, S>(
+    mut sample: F,
+    mut sleep: S,
+    settle: Duration,
+    poll: Duration,
+    max_wait: Duration,
+) where
+    F: FnMut() -> Option<(i32, i32)>,
+    S: FnMut(Duration),
+{
+    let Some(mut last) = sample() else {
+        sleep(settle);
+        return;
+    };
+    let mut elapsed = Duration::ZERO;
+    let mut still = Duration::ZERO;
+    while still < settle && elapsed < max_wait {
+        let step = poll.min(settle - still).min(max_wait - elapsed);
+        sleep(step);
+        elapsed += step;
+        match sample() {
+            Some(pos) if pos == last => still += step,
+            Some(pos) => {
+                last = pos;
+                still = Duration::ZERO;
+            }
+            None => still += step,
+        }
+    }
+}
+fn monitors_asleep(monitors: &Value) -> bool {
+    let mut enabled = 0usize;
+    for m in rows(monitors) {
+        if m["disabled"] == true {
+            continue;
+        }
+        enabled += 1;
+        if m["dpmsStatus"] != false {
+            return false;
+        }
+    }
+    enabled > 0
+}
+fn hypr_monitors() -> Result<Value> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+        .context("HYPRLAND_INSTANCE_SIGNATURE is not set")?;
+    let path = runtime()?.join("hypr").join(signature).join(".socket.sock");
+    let mut stream = UnixStream::connect(&path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(b"j/monitors")?;
+    let mut body = String::new();
+    stream.read_to_string(&mut body)?;
+    Ok(serde_json::from_str(&body)?)
+}
+struct PowerProfileHold {
+    bus: gio::DBusConnection,
+    cookie: u32,
+}
+impl PowerProfileHold {
+    fn acquire(profile: &str, reason: &str) -> Result<Self> {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)?;
+        let cookie = bus
+            .call_sync(
+                Some("org.freedesktop.UPower.PowerProfiles"),
+                "/org/freedesktop/UPower/PowerProfiles",
+                "org.freedesktop.UPower.PowerProfiles",
+                "HoldProfile",
+                Some(&(profile, reason, "dotfiles-desktop").to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                3000,
+                gio::Cancellable::NONE,
+            )?
+            .child_value(0)
+            .get::<u32>()
+            .context("Invalid power profile hold cookie")?;
+        Ok(Self { bus, cookie })
+    }
+}
+impl Drop for PowerProfileHold {
+    fn drop(&mut self) {
+        let _ = self.bus.call_sync(
+            Some("org.freedesktop.UPower.PowerProfiles"),
+            "/org/freedesktop/UPower/PowerProfiles",
+            "org.freedesktop.UPower.PowerProfiles",
+            "ReleaseProfile",
+            Some(&(self.cookie,).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            3000,
+            gio::Cancellable::NONE,
+        );
+    }
+}
+fn watch_until_awake<F, S>(mut asleep: F, mut sleep: S, interval: Duration)
+where
+    F: FnMut() -> bool,
+    S: FnMut(Duration),
+{
+    while asleep() {
+        sleep(interval);
+    }
+}
+fn server_watch() -> Result<()> {
+    let Some(_lock) = try_lock(&runtime()?.join("dotfiles-server-mode.lock"))? else {
+        return Ok(());
+    };
+    if !hypr_monitors().is_ok_and(|m| monitors_asleep(&m)) {
+        return Ok(());
+    }
+    let _hold = PowerProfileHold::acquire("power-saver", "Server mode (displays off)")?;
+    watch_until_awake(
+        || hypr_monitors().is_ok_and(|m| monitors_asleep(&m)),
+        std::thread::sleep,
+        Duration::from_millis(500),
+    );
+    Ok(())
+}
+fn spawn_server_watch() -> Result<()> {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "dotfiles-hyprland-server"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if active {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("Cannot resolve dotfiles-desktop path")?;
+    let mut c = command(&[
+        "systemd-run",
+        "--user",
+        "--collect",
+        "--quiet",
+        "--unit=dotfiles-hyprland-server",
+        "--slice=session.slice",
+        "--property=PartOf=graphical-session.target",
+    ]);
+    for key in ["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY"] {
+        if let Ok(value) = std::env::var(key) {
+            c.arg(format!("--setenv={key}={value}"));
+        }
+    }
+    c.arg(exe).args(["shell", "server-watch"]);
+    output(c, None, Duration::from_secs(5))?;
+    Ok(())
+}
+fn server_mode() -> Result<()> {
+    wait_for_cursor_settle(
+        || {
+            run(&["hyprctl", "cursorpos"])
+                .ok()
+                .as_deref()
+                .and_then(parse_cursor_pos)
+        },
+        std::thread::sleep,
+        Duration::from_millis(500),
+        Duration::from_millis(100),
+        Duration::from_millis(2500),
+    );
+    let response = run(&["hyprctl", "dispatch", r#"hl.dsp.dpms("off")"#])?;
+    if response.trim() != "ok" {
+        bail!("hyprctl dispatch hl.dsp.dpms(\"off\"): {}", response.trim());
+    }
+    if let Err(error) = spawn_server_watch() {
+        eprintln!("server power-saver hold skipped: {error:#}");
+    }
+    Ok(())
 }
 fn appearance(settings: &gio::Settings) -> Value {
     json!({"dark":settings.string("color-scheme")=="prefer-dark"})
@@ -681,5 +861,93 @@ fe8a11a4-6586-3d24-b8ee-00ee379cf063:802-3-ethernet:activated:eno1
             nmcli_error(&err),
             "Connection activation failed: Secrets were required"
         );
+    }
+
+    #[test]
+    fn parse_cursor_pos_parses_hyprctl_output() {
+        assert_eq!(parse_cursor_pos("1280, 720\n"), Some((1280, 720)));
+        assert_eq!(parse_cursor_pos("-10, 0"), Some((-10, 0)));
+        assert_eq!(parse_cursor_pos("invalid"), None);
+    }
+
+    #[test]
+    fn cursor_settle_waits_for_stillness_after_release_motion() {
+        let mut positions = vec![
+            Some((100, 100)),
+            Some((104, 101)),
+            Some((106, 101)),
+            Some((106, 101)),
+            Some((106, 101)),
+            Some((106, 101)),
+        ]
+        .into_iter();
+        let mut waited = Duration::ZERO;
+        wait_for_cursor_settle(
+            || positions.next().unwrap_or(Some((106, 101))),
+            |d| waited += d,
+            Duration::from_millis(300),
+            Duration::from_millis(100),
+            Duration::from_millis(2000),
+        );
+        assert_eq!(waited, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn cursor_settle_caps_at_max_wait_and_handles_missing_cursor() {
+        let mut x = 0;
+        let mut waited = Duration::ZERO;
+        wait_for_cursor_settle(
+            || {
+                x += 1;
+                Some((x, 0))
+            },
+            |d| waited += d,
+            Duration::from_millis(500),
+            Duration::from_millis(100),
+            Duration::from_millis(1000),
+        );
+        assert_eq!(waited, Duration::from_millis(1000));
+
+        let mut fallback_wait = Duration::ZERO;
+        wait_for_cursor_settle(
+            || None,
+            |d| fallback_wait += d,
+            Duration::from_millis(500),
+            Duration::from_millis(100),
+            Duration::from_millis(2500),
+        );
+        assert_eq!(fallback_wait, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn monitors_asleep_requires_all_enabled_monitors_dpms_off() {
+        assert!(monitors_asleep(&json!([
+            {"name": "DP-3", "disabled": false, "dpmsStatus": false},
+            {"name": "HDMI-A-1", "disabled": false, "dpmsStatus": false}
+        ])));
+        assert!(monitors_asleep(&json!([
+            {"name": "DP-3", "disabled": false, "dpmsStatus": false},
+            {"name": "DP-1", "disabled": true, "dpmsStatus": true}
+        ])));
+        assert!(!monitors_asleep(&json!([
+            {"name": "DP-3", "disabled": false, "dpmsStatus": false},
+            {"name": "HDMI-A-1", "disabled": false, "dpmsStatus": true}
+        ])));
+        assert!(!monitors_asleep(&json!([])));
+        assert!(!monitors_asleep(&json!([
+            {"name": "DP-1", "disabled": true, "dpmsStatus": false}
+        ])));
+    }
+
+    #[test]
+    fn watch_until_awake_stops_as_soon_as_display_wakes() {
+        let mut states = vec![true, true, true, false].into_iter();
+        let mut sleeps = 0usize;
+        watch_until_awake(
+            || states.next().unwrap_or(false),
+            |_| sleeps += 1,
+            Duration::from_millis(500),
+        );
+        assert_eq!(sleeps, 3);
     }
 }
