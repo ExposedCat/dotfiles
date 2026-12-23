@@ -621,7 +621,7 @@ PanelWindow {
                 readonly property real bottomInset: ["notifications", "calendar"].includes(bar.shownPanel) ? y : inset
                 // Give these scroll views the full height. Their own margins
                 // add the inset at the end of the scroll range.
-                readonly property bool scrollsToBottom: ["launcher", "notifications", "calendar", "bluetooth", "vpn", "camera", "weather", "media", "mixer"].includes(bar.shownPanel)
+                readonly property bool scrollsToBottom: ["launcher", "notifications", "calendar", "bluetooth", "vpn", "weather", "media", "mixer"].includes(bar.shownPanel)
                 x: bar.launcherDragged ? inset : Math.round((bar.width - bar.paneWidth) / 2) - pill.x + inset
                 y: ["mixer", "calendar", "power"].includes(bar.shownPanel) ? inset : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 8 : 16
                 width: bar.paneWidth - inset * 2

@@ -25,40 +25,31 @@ Scope {
     property bool waytuberActive: false
     property bool waytuberEnabled: false
     property bool waytuberStreaming: false
-    property var activeModel: ({id: "", name: "", kind: "", expressions: []})
+    property string activeModelId: ""
+    property string activeModelName: ""
+    property var expressions: ["neutral"]
     property var models: []
     property string activeExpression: "neutral"
-    property var trackingConfig: ({
-        mic_enabled: false,
-        mic_threshold: 0.025,
-        mic_gain: 5.5,
-        vmc_enabled: false,
-        vmc_port: 39539,
-        camera_portal_enabled: false,
-        idle_enabled: true
-    })
-    property var cameraConfig: ({
-        width: 1280,
-        height: 720,
-        fps: 30,
-        background: {r: 18, g: 22, b: 34, a: 255},
-        lazy_render: true
-    })
+    property bool micEnabled: false
+    property real micThreshold: 0.025
+    property real micGain: 5.5
+    property bool vmcEnabled: false
+    property int vmcPort: 39539
+    property bool faceCamEnabled: false
+    property bool idleEnabled: true
+    property int camWidth: 1280
+    property int camHeight: 720
+    property int camFps: 30
+    property bool camLazyRender: true
+    property string backgroundKey: "studio"
     property bool busy: false
     property string error: ""
 
     readonly property bool indicatorVisible: cameraInUse || waytuberActive
-    readonly property string backgroundKey: {
-        const bg = cameraConfig?.background;
-        if (!bg) return "studio";
-        if (bg.a === 0) return "transparent";
-        if (bg.r === 0 && bg.g === 255 && bg.b === 0 && bg.a === 255) return "chroma";
-        return "studio";
-    }
     readonly property string summary: {
         if (waytuberActive) {
-            if (waytuberStreaming || virtualCameraStreaming) return "Waytuber streaming (" + (activeModel.name || "avatar") + ")";
-            if (waytuberEnabled) return "Waytuber ready (" + (activeModel.name || "avatar") + ")";
+            if (waytuberStreaming || virtualCameraStreaming) return "Waytuber streaming (" + (activeModelName || "avatar") + ")";
+            if (waytuberEnabled) return "Waytuber ready (" + (activeModelName || "avatar") + ")";
             return "Waytuber (camera off)";
         }
         if (cameraInUse) return "Camera active (" + activeCameraNames.join(", ") + ")";
@@ -67,13 +58,47 @@ Scope {
 
     function applyStatus(status) {
         if (!status || typeof status !== "object") return;
-        waytuberActive = !!status.running;
-        waytuberEnabled = !!status.camera_enabled;
-        waytuberStreaming = !!status.camera_streaming;
-        if (status.active_model) activeModel = status.active_model;
-        if (typeof status.active_expression === "string") activeExpression = status.active_expression;
-        if (status.tracking?.config) trackingConfig = status.tracking.config;
-        if (status.camera_config) cameraConfig = status.camera_config;
+        const nextActive = !!status.running;
+        if (waytuberActive !== nextActive) waytuberActive = nextActive;
+        const nextEnabled = !!status.camera_enabled;
+        if (waytuberEnabled !== nextEnabled) waytuberEnabled = nextEnabled;
+        const nextStreaming = !!status.camera_streaming;
+        if (waytuberStreaming !== nextStreaming) waytuberStreaming = nextStreaming;
+
+        if (status.active_model) {
+            const id = status.active_model.id || "";
+            const name = status.active_model.name || "";
+            const exprs = Array.isArray(status.active_model.expressions) && status.active_model.expressions.length > 0
+                ? status.active_model.expressions : ["neutral"];
+            if (activeModelId !== id) activeModelId = id;
+            if (activeModelName !== name) activeModelName = name;
+            if (JSON.stringify(expressions) !== JSON.stringify(exprs)) expressions = exprs;
+        }
+        if (typeof status.active_expression === "string" && activeExpression !== status.active_expression) {
+            activeExpression = status.active_expression;
+        }
+        const tc = status.tracking?.config;
+        if (tc) {
+            if (micEnabled !== !!tc.mic_enabled) micEnabled = !!tc.mic_enabled;
+            if (tc.mic_threshold !== undefined) micThreshold = Number(tc.mic_threshold);
+            if (tc.mic_gain !== undefined) micGain = Number(tc.mic_gain);
+            if (vmcEnabled !== !!tc.vmc_enabled) vmcEnabled = !!tc.vmc_enabled;
+            if (tc.vmc_port !== undefined) vmcPort = Number(tc.vmc_port);
+            if (faceCamEnabled !== !!tc.camera_portal_enabled) faceCamEnabled = !!tc.camera_portal_enabled;
+            if (idleEnabled !== !!tc.idle_enabled) idleEnabled = !!tc.idle_enabled;
+        }
+        const cc = status.camera_config;
+        if (cc) {
+            if (cc.width) camWidth = Number(cc.width);
+            if (cc.height) camHeight = Number(cc.height);
+            if (cc.fps) camFps = Number(cc.fps);
+            camLazyRender = cc.lazy_render !== false;
+            const bg = cc.background;
+            const nextBg = !bg ? "studio"
+                : bg.a === 0 ? "transparent"
+                : (bg.r === 0 && bg.g === 255 && bg.b === 0 && bg.a === 255) ? "chroma" : "studio";
+            if (backgroundKey !== nextBg) backgroundKey = nextBg;
+        }
         error = "";
     }
 
@@ -88,7 +113,8 @@ Scope {
             const fx = fixtureData.waytuber;
             if (fx) {
                 applyStatus(fx.status || fx);
-                models = fx.models || [];
+                const nextModels = fx.models || [];
+                if (JSON.stringify(models) !== JSON.stringify(nextModels)) models = nextModels;
             } else {
                 waytuberActive = false;
                 waytuberEnabled = false;
@@ -123,8 +149,8 @@ Scope {
         actionRunner.running = true;
     }
 
-    function toggleCamera() {
-        runAction(["ToggleCamera"], false);
+    function setCameraEnabled(enabled) {
+        runAction(["SetCameraEnabled", "b", enabled ? "true" : "false"], false);
     }
 
     function loadModel(spec) {
@@ -148,33 +174,36 @@ Scope {
     }
 
     function setExpression(name) {
-        if (!name) return;
+        if (!name || name === activeExpression) return;
         runAction(["SetExpression", "s", name, "d", "1.0", "b", "true"], false);
     }
 
-    function updateTracking(patch) {
-        const cfg = Object.assign({}, trackingConfig, patch);
+    function setTracking(patch) {
+        const mic = patch.mic !== undefined ? patch.mic : micEnabled;
+        const vmc = patch.vmc !== undefined ? patch.vmc : vmcEnabled;
+        const face = patch.face !== undefined ? patch.face : faceCamEnabled;
+        const idle = patch.idle !== undefined ? patch.idle : idleEnabled;
         runAction([
             "ConfigureTracking", "bddbqbb",
-            cfg.mic_enabled ? "true" : "false",
-            String(cfg.mic_threshold ?? 0.025),
-            String(cfg.mic_gain ?? 5.5),
-            cfg.vmc_enabled ? "true" : "false",
-            String(cfg.vmc_port ?? 39539),
-            cfg.camera_portal_enabled ? "true" : "false",
-            cfg.idle_enabled ? "true" : "false"
+            mic ? "true" : "false",
+            String(micThreshold),
+            String(micGain),
+            vmc ? "true" : "false",
+            String(vmcPort),
+            face ? "true" : "false",
+            idle ? "true" : "false"
         ], false);
     }
 
     function setBackground(bgName) {
-        const cfg = cameraConfig || {};
+        if (!bgName || bgName === backgroundKey) return;
         runAction([
             "ConfigureCamera", "uuusb",
-            String(cfg.width ?? 1280),
-            String(cfg.height ?? 720),
-            String(cfg.fps ?? 30),
+            String(camWidth),
+            String(camHeight),
+            String(camFps),
             bgName,
-            cfg.lazy_render === false ? "false" : "true"
+            camLazyRender ? "true" : "false"
         ], false);
     }
 
@@ -208,7 +237,7 @@ Scope {
     }
 
     Timer {
-        interval: 2500
+        interval: 3000
         repeat: true
         running: !root.fixture && (root.shell.panel === "camera" || root.waytuberActive)
         onTriggered: root.refresh()
@@ -266,7 +295,9 @@ Scope {
             onStreamFinished: {
                 try {
                     const list = root.decodeBusctlJson(text);
-                    if (Array.isArray(list)) root.models = list;
+                    if (Array.isArray(list) && JSON.stringify(root.models) !== JSON.stringify(list)) {
+                        root.models = list;
+                    }
                 } catch (e) {}
             }
         }
