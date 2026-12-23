@@ -3,7 +3,14 @@ use anyhow::{Context, Result, bail};
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use serde_json::{Value, json};
-use std::{env, process::Command, time::Duration};
+use std::{
+    collections::HashSet,
+    env,
+    io::{BufRead, BufReader},
+    os::unix::net::UnixStream,
+    process::Command,
+    time::{Duration, Instant},
+};
 const PREFIX: &str = "dotfiles-hyprland-";
 const BACKGROUND: &[&str] = &[
     "agents",
@@ -239,10 +246,265 @@ pub fn apps() -> Vec<Value> {
     apps.sort_by_key(|a| s(a, "name").to_lowercase());
     apps
 }
+const GENERIC_EXECUTABLES: &[&str] = &[
+    "bash",
+    "bwrap",
+    "dotfiles-desktop",
+    "env",
+    "fish",
+    "flatpak",
+    "gio",
+    "node",
+    "python",
+    "python3",
+    "sh",
+    "systemd-run",
+    "uwsm",
+    "xdg-open",
+    "zsh",
+];
+
+fn push_key(keys: &mut Vec<String>, value: &str) {
+    let normalized = value.trim().to_ascii_lowercase();
+    if !normalized.is_empty() && !keys.iter().any(|existing| existing == &normalized) {
+        keys.push(normalized);
+    }
+}
+
+fn app_match_keys(app: &gio_unix::DesktopAppInfo, identity: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let base_id = identity.strip_suffix(".desktop").unwrap_or(identity);
+    push_key(&mut keys, base_id);
+    if let Some(wm_class) = app.startup_wm_class() {
+        push_key(&mut keys, wm_class.as_str());
+    }
+    if let Some(flatpak_id) = app.string("X-Flatpak") {
+        push_key(&mut keys, flatpak_id.as_str());
+    }
+    if let Some(executable) = app.executable()
+        && let Some(name) = executable.file_name().and_then(|n| n.to_str())
+    {
+        let lower = name.to_ascii_lowercase();
+        if !GENERIC_EXECUTABLES.contains(&lower.as_str()) {
+            push_key(&mut keys, &lower);
+        }
+    }
+    keys
+}
+
+fn normalize_address(addr: &str) -> Option<String> {
+    let trimmed = addr.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex.to_ascii_lowercase())
+}
+
+fn matching_windows<F>(clients: &Value, keys: &[String], mut flatpak_lookup: F) -> Vec<String>
+where
+    F: FnMut(i64) -> Option<String>,
+{
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<(i64, String)> = Vec::new();
+    for client in rows(clients) {
+        if client["mapped"] != true || client["hidden"] == true {
+            continue;
+        }
+        let Some(addr) = normalize_address(s(client, "address")) else {
+            continue;
+        };
+        let pid = client["pid"].as_i64().unwrap_or(0);
+        let class_match = ["class", "initialClass"].iter().any(|field| {
+            let value = s(client, field).trim().to_ascii_lowercase();
+            !value.is_empty() && keys.iter().any(|k| k == &value)
+        });
+        let flatpak_match = !class_match
+            && flatpak_lookup(pid)
+                .map(|id| id.to_ascii_lowercase())
+                .is_some_and(|id| keys.iter().any(|k| k == &id));
+        if class_match || flatpak_match {
+            let history = client["focusHistoryID"]
+                .as_i64()
+                .filter(|&v| v >= 0)
+                .unwrap_or(i64::MAX);
+            matches.push((history, addr));
+        }
+    }
+    matches.sort();
+    matches.into_iter().map(|(_, addr)| addr).collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Socket2Outcome {
+    Ignore,
+    OpenedNewWindow,
+    ActivatedCandidate,
+    UrgentCandidate(String),
+    FocusedOtherWindow,
+}
+
+fn classify_socket2_event(
+    line: &str,
+    candidates: &HashSet<String>,
+    initial_active: Option<&str>,
+) -> Socket2Outcome {
+    let Some((event, payload)) = line.trim().split_once(">>") else {
+        return Socket2Outcome::Ignore;
+    };
+    match event {
+        "openwindow" => Socket2Outcome::OpenedNewWindow,
+        "activewindowv2" => {
+            let Some(addr) = normalize_address(payload) else {
+                return Socket2Outcome::Ignore;
+            };
+            if candidates.contains(&addr) {
+                Socket2Outcome::ActivatedCandidate
+            } else if initial_active.is_some_and(|prev| prev == addr) {
+                Socket2Outcome::Ignore
+            } else {
+                Socket2Outcome::FocusedOtherWindow
+            }
+        }
+        "urgent" => match normalize_address(payload) {
+            Some(addr) if candidates.contains(&addr) => Socket2Outcome::UrgentCandidate(addr),
+            _ => Socket2Outcome::Ignore,
+        },
+        _ => Socket2Outcome::Ignore,
+    }
+}
+
+fn hypr_socket2() -> Option<UnixStream> {
+    let signature = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let path = runtime().ok()?.join("hypr").join(signature).join(".socket2.sock");
+    UnixStream::connect(path).ok()
+}
+
+fn focus_window_address(normalized_addr: &str) {
+    let lua = format!(r#"hl.dispatch(hl.dsp.focus({{ window = "address:0x{normalized_addr}" }}))"#);
+    let _ = output(command(&["hyprctl", "eval", &lua]), None, Duration::from_secs(2));
+}
+
+fn mapped_addresses(clients: &Value) -> HashSet<String> {
+    rows(clients)
+        .iter()
+        .filter(|c| c["mapped"] == true && c["hidden"] != true)
+        .filter_map(|c| normalize_address(s(c, "address")))
+        .collect()
+}
+
+pub(crate) struct LaunchFocusGuard {
+    candidates: Vec<String>,
+    initial_addresses: HashSet<String>,
+    initial_active: Option<String>,
+    socket2: Option<UnixStream>,
+}
+
+impl LaunchFocusGuard {
+    pub(crate) fn prepare(keys: &[String]) -> Option<Self> {
+        if keys.is_empty() || env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return None;
+        }
+        let clients = json(&["hyprctl", "-j", "clients"]).ok()?;
+        let normalized_keys: Vec<String> = keys
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let candidates = matching_windows(
+            &clients,
+            &normalized_keys,
+            crate::portals_extra::flatpak_id_for_pid,
+        );
+        if candidates.is_empty() {
+            return None;
+        }
+        let initial_addresses = mapped_addresses(&clients);
+        let initial_active = json(&["hyprctl", "-j", "activewindow"])
+            .ok()
+            .and_then(|v| normalize_address(s(&v, "address")));
+        let socket2 = hypr_socket2();
+        Some(Self {
+            candidates,
+            initial_addresses,
+            initial_active,
+            socket2,
+        })
+    }
+
+    pub(crate) fn finish(self, wait: Duration) {
+        let candidate_set: HashSet<String> = self.candidates.iter().cloned().collect();
+        let deadline = Instant::now() + wait;
+        if let Some(stream) = self.socket2 {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                if remaining.is_zero() {
+                    break;
+                }
+                let _ = reader
+                    .get_ref()
+                    .set_read_timeout(Some(remaining.min(Duration::from_millis(50))));
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => match classify_socket2_event(
+                        &line,
+                        &candidate_set,
+                        self.initial_active.as_deref(),
+                    ) {
+                        Socket2Outcome::Ignore => {}
+                        Socket2Outcome::OpenedNewWindow
+                        | Socket2Outcome::ActivatedCandidate
+                        | Socket2Outcome::FocusedOtherWindow => return,
+                        Socket2Outcome::UrgentCandidate(addr) => {
+                            focus_window_address(&addr);
+                            return;
+                        }
+                    },
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+        } else {
+            std::thread::sleep(wait);
+        }
+
+        let Ok(clients) = json(&["hyprctl", "-j", "clients"]) else {
+            return;
+        };
+        let current = mapped_addresses(&clients);
+        if current.iter().any(|addr| !self.initial_addresses.contains(addr)) {
+            return;
+        }
+        let Some(target) = self.candidates.iter().find(|addr| current.contains(*addr)) else {
+            return;
+        };
+        let active = json(&["hyprctl", "-j", "activewindow"])
+            .ok()
+            .and_then(|v| normalize_address(s(&v, "address")));
+        if active.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        focus_window_address(target);
+    }
+}
+
 pub fn launch(identity: &str) -> Result<()> {
     let app = gio_unix::DesktopAppInfo::new(identity)
         .filter(|a| a.should_show())
         .context("This application is no longer available")?;
+    let keys = app_match_keys(&app, identity);
+    let guard = LaunchFocusGuard::prepare(&keys);
     status(
         command(&[
             "uwsm",
@@ -259,6 +521,9 @@ pub fn launch(identity: &str) -> Result<()> {
         None,
         Duration::from_secs(10),
     )?;
+    if let Some(guard) = guard {
+        guard.finish(Duration::from_millis(750));
+    }
     Ok(())
 }
 fn ipc(args: &[&str]) -> Result<()> {
@@ -436,5 +701,95 @@ pub fn main(args: &[String]) -> Result<()> {
         "screenshot" => crate::capture::main(&["select".into(), arg(args, 1)?.into()]),
         "record" => crate::capture::main(&["select".into(), "record".into()]),
         x => bail!("Unknown desktop action: {x}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_address_handles_prefix_case_and_invalid() {
+        assert_eq!(normalize_address("0x55B55A7C5960").as_deref(), Some("55b55a7c5960"));
+        assert_eq!(normalize_address("55b55a7c5960\n").as_deref(), Some("55b55a7c5960"));
+        assert_eq!(normalize_address(""), None);
+        assert_eq!(normalize_address("0xzz"), None);
+        assert_eq!(normalize_address("0x123; evil()"), None);
+    }
+
+    #[test]
+    fn matching_windows_prefers_recent_focus_and_matches_flatpak() {
+        let clients = json!([
+            {
+                "address": "0x200",
+                "mapped": true,
+                "hidden": false,
+                "class": "zen-alpha",
+                "initialClass": "zen-alpha",
+                "pid": 200,
+                "focusHistoryID": 4
+            },
+            {
+                "address": "0x100",
+                "mapped": true,
+                "hidden": false,
+                "class": "app.zen_browser.zen",
+                "initialClass": "app.zen_browser.zen",
+                "pid": 100,
+                "focusHistoryID": 1
+            },
+            {
+                "address": "0x300",
+                "mapped": false,
+                "hidden": false,
+                "class": "app.zen_browser.zen",
+                "initialClass": "app.zen_browser.zen",
+                "pid": 300,
+                "focusHistoryID": 0
+            },
+            {
+                "address": "0x400",
+                "mapped": true,
+                "hidden": true,
+                "class": "app.zen_browser.zen",
+                "initialClass": "app.zen_browser.zen",
+                "pid": 400,
+                "focusHistoryID": 0
+            }
+        ]);
+        let keys = vec!["app.zen_browser.zen".into(), "zen".into()];
+        let found = matching_windows(&clients, &keys, |pid| {
+            (pid == 200).then(|| "app.zen_browser.zen".into())
+        });
+        assert_eq!(found, vec!["100", "200"]);
+    }
+
+    #[test]
+    fn classify_socket2_event_tracks_new_activated_urgent_and_user_switch() {
+        let candidates: HashSet<String> = ["aaa".into(), "bbb".into()].into_iter().collect();
+        assert_eq!(
+            classify_socket2_event("openwindow>>ccc,11,org.gnome.Ptyxis,Terminal\n", &candidates, Some("111")),
+            Socket2Outcome::OpenedNewWindow
+        );
+        assert_eq!(
+            classify_socket2_event("activewindowv2>>AAA\n", &candidates, Some("111")),
+            Socket2Outcome::ActivatedCandidate
+        );
+        assert_eq!(
+            classify_socket2_event("activewindowv2>>111\n", &candidates, Some("111")),
+            Socket2Outcome::Ignore
+        );
+        assert_eq!(
+            classify_socket2_event("activewindowv2>>999\n", &candidates, Some("111")),
+            Socket2Outcome::FocusedOtherWindow
+        );
+        assert_eq!(
+            classify_socket2_event("urgent>>bbb\n", &candidates, Some("111")),
+            Socket2Outcome::UrgentCandidate("bbb".into())
+        );
+        assert_eq!(
+            classify_socket2_event("urgent>>999\n", &candidates, Some("111")),
+            Socket2Outcome::Ignore
+        );
     }
 }

@@ -542,7 +542,15 @@ impl Zen {
             }
             c.args(["--new-tab", uri]);
         }
-        crate::launcher::detach(c)
+        let guard = crate::desktop::LaunchFocusGuard::prepare(&[
+            "app.zen_browser.zen".into(),
+            "zen".into(),
+        ]);
+        crate::launcher::detach(c)?;
+        if let Some(guard) = guard {
+            std::thread::spawn(move || guard.finish(Duration::from_millis(750)));
+        }
+        Ok(())
     }
 }
 fn file_row(path: &Path, name: &str, description: &str) -> Result<Value> {

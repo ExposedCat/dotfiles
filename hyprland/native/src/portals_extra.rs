@@ -310,7 +310,7 @@ fn flatpak_id_from_cgroup(cgroup: &str) -> Option<String> {
     None
 }
 
-fn flatpak_id_for_pid(pid: i64) -> Option<String> {
+pub(crate) fn flatpak_id_for_pid(pid: i64) -> Option<String> {
     if pid <= 0 {
         return None;
     }
