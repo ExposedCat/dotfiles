@@ -5,7 +5,7 @@ local rules = {}
 local pending = false
 local listeners = {}
 local carried = {}
-local lastMoveDir = {}
+local aside = {}
 local slideSpeed = 2.2
 local carryTimeout = math.ceil(slideSpeed * 100) + 30
 
@@ -198,7 +198,20 @@ end
 
 M.finishCarryForWindow = finishCarryForWindow
 
-local function createInsertWorkspace(monitor, workspaces, insertIdx)
+local function otherWindowCount(workspace, exclude)
+    if not workspace or not workspace.id then return 0 end
+    local count = 0
+    for _, candidate in ipairs(hl.get_windows()) do
+        if candidate.mapped and not candidate.pinned
+            and (not exclude or candidate.address ~= exclude.address)
+            and candidate.workspace and candidate.workspace.id == workspace.id then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+local function createEmptyWorkspace(monitor, workspaces, insertIdx)
     local used = {}
     for _, workspace in ipairs(hl.get_workspaces()) do
         if workspace.id then used[workspace.id] = true end
@@ -227,11 +240,25 @@ local function createInsertWorkspace(monitor, workspaces, insertIdx)
                 local ws = workspaces[j]
                 local id = ws.id
                 if id < hole then
-                    if rules[id] then
-                        rules[id].rule:set_enabled(false)
+                    local prevRule = rules[id]
+                    local wasPersistent = prevRule and prevRule.persistent or false
+                    hl.dispatch(hl.dsp.workspace.change_id({ workspace = id, id = hole }))
+                    if wasPersistent then
+                        rules[hole] = {
+                            monitor = monitor.name,
+                            persistent = true,
+                            enabled = true,
+                            rule = hl.workspace_rule({
+                                workspace = tostring(hole),
+                                monitor = monitor.name,
+                                persistent = true,
+                            }),
+                        }
+                    end
+                    if prevRule then
+                        prevRule.rule:set_enabled(false)
                         rules[id] = nil
                     end
-                    hl.dispatch(hl.dsp.workspace.change_id({ workspace = id, id = hole }))
                     used[hole], used[id] = true, nil
                     hole = id
                 end
@@ -245,17 +272,14 @@ local function createInsertWorkspace(monitor, workspaces, insertIdx)
     end
     rules[newId] = {
         monitor = monitor.name,
-        persistent = true,
+        persistent = false,
         enabled = true,
         rule = hl.workspace_rule({
             workspace = tostring(newId),
             monitor = monitor.name,
-            persistent = true,
+            persistent = false,
         }),
     }
-    for _, ws in ipairs(M.list(monitor)) do
-        if ws.id == newId then return ws end
-    end
     return { id = newId, monitor = monitor, has_fullscreen = false, windows = 0 }
 end
 
@@ -334,6 +358,9 @@ local function target(workspace, move, window)
     else
         carry.destination = workspace
         carry.timer:set_timeout(carryTimeout)
+        if not window.pinned then
+            hl.dispatch(hl.dsp.window.pin({ window = window, action = "set" }))
+        end
     end
     hl.dispatch(dispatch)
     if not window.workspace or window.workspace.id ~= workspace.id then
@@ -343,58 +370,112 @@ local function target(workspace, move, window)
     end
 end
 
-local function insertIndexForMove(workspaces, currentIdx, targetIdx, direction)
-    local adjacentSolo = (targetIdx == currentIdx + direction)
-        and workspaces[currentIdx]
-        and workspaces[currentIdx].windows <= 1
-    if adjacentSolo then
-        return direction > 0 and (targetIdx + 1) or targetIdx
+local function findWorkspaceById(id)
+    if not id then return nil end
+    for _, workspace in ipairs(hl.get_workspaces()) do
+        if workspace.id == id then return workspace end
     end
-    return direction > 0 and targetIdx or (targetIdx + 1)
+    return nil
 end
 
-function M.detachIntoNewWorkspace(window, direction)
-    if not window or not window.mapped or not window.workspace or window.workspace.special then return end
-    local ws = window.workspace
-    local monitor = ws.monitor
-    if not monitor or ws.windows <= 1 then return end
-    local dir = direction or lastMoveDir[monitor.name] or 1
-    local workspaces = M.list(monitor)
-    for index, candidate in ipairs(workspaces) do
-        if candidate.id == ws.id then
-            local insertIdx = dir > 0 and index or (index + 1)
-            local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
-            target(inserted, true, window)
-            schedule()
-            return
+local function findAsideForWindow(window)
+    if not window then return nil, nil end
+    for monitor, state in pairs(aside) do
+        if state.window.address == window.address then
+            return monitor, state
         end
     end
+    return nil, nil
 end
 
-function M.step(direction, move, window, insert)
+function M.isAside(window)
+    local _, state = findAsideForWindow(window)
+    return state ~= nil
+end
+
+function M.pushAside(window, direction, fromSolo)
+    if not window or not window.mapped or not window.workspace or window.workspace.special then
+        return false
+    end
+    local curWs = window.workspace
+    local monitor = curWs.monitor
+    if not monitor or aside[monitor.name] then return false end
+    if otherWindowCount(curWs, window) == 0 then return false end
+
+    local list = M.list(monitor)
+    local curIdx
+    for index, candidate in ipairs(list) do
+        if candidate.id == curWs.id then
+            curIdx = index
+            break
+        end
+    end
+    if not curIdx then return false end
+
+    local dir = direction or 1
+    local pushDir = fromSolo and -dir or dir
+    local emptySide = -pushDir
+    local neighbor = list[curIdx + emptySide]
+    local emptyWs
+    if neighbor and neighbor.windows == 0 then
+        emptyWs = neighbor
+    else
+        local insertIdx = emptySide > 0 and (curIdx + 1) or curIdx
+        emptyWs = createEmptyWorkspace(monitor, list, insertIdx)
+    end
+
+    target(emptyWs, true, window)
+    if not window.workspace or window.workspace.id ~= emptyWs.id then
+        schedule()
+        return false
+    end
+
+    aside[monitor.name] = {
+        window = window,
+        origin = curWs,
+        empty = window.workspace,
+    }
+    schedule()
+    return true
+end
+
+function M.pullBack(window)
+    local monitor, state = findAsideForWindow(window)
+    if not state then return false end
+    aside[monitor] = nil
+
+    if window and window.mapped and state.origin then
+        local origin = findWorkspaceById(state.origin.id)
+        if origin then
+            target(origin, true, window)
+        end
+    end
+    schedule()
+    return true
+end
+
+function M.commitAside(window)
+    local monitor = findAsideForWindow(window)
+    if not monitor then return false end
+    aside[monitor] = nil
+    schedule()
+    return true
+end
+
+function M.step(direction, move, window)
     local monitor = hl.get_active_monitor()
-    if not monitor or not monitor.active_workspace then return end
+    if not monitor or not monitor.active_workspace then return false, false end
     local workspaces = M.list(monitor)
     for index, workspace in ipairs(workspaces) do
         if workspace.id == monitor.active_workspace.id then
             local nextIndex = index + direction
+            local fromSolo = false
+            local srcId = workspace.id
+            local moving
             if move then
-                local moving = window or hl.get_active_window()
-                if not moving or not moving.mapped then return end
-                lastMoveDir[monitor.name] = direction
-                if insert then
-                    local candidate = workspaces[nextIndex]
-                    if not candidate then return end
-                    if candidate.windows == 0 then
-                        target(candidate, true, moving)
-                    else
-                        local insertIdx = insertIndexForMove(workspaces, index, nextIndex, direction)
-                        local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
-                        target(inserted, true, moving)
-                        schedule()
-                    end
-                    return
-                end
+                moving = window or hl.get_active_window()
+                if not moving or not moving.mapped then return false, false end
+                fromSolo = otherWindowCount(workspace, moving) == 0
                 local ownWorkspace = (moving.fullscreen or 0) ~= 0 or isGame(moving)
                 while workspaces[nextIndex] do
                     local candidate = workspaces[nextIndex]
@@ -404,51 +485,17 @@ function M.step(direction, move, window, insert)
                     nextIndex = nextIndex + direction
                 end
             end
-            target(workspaces[nextIndex], move, window)
-            return
+            target(workspaces[nextIndex], move, moving or window)
+            local moved = move and moving and moving.mapped
+                and moving.workspace ~= nil and moving.workspace.id ~= srcId
+            return moved or false, fromSolo
         end
     end
+    return false, false
 end
 
-function M.select(index, move, insert)
-    local monitor = hl.get_active_monitor()
-    if not monitor or not monitor.active_workspace then return end
-    local workspaces = M.list(monitor)
-    local dest = workspaces[index]
-    if not dest then return end
-    if not move then
-        target(dest, false)
-        return
-    end
-    local currentIdx
-    for i, ws in ipairs(workspaces) do
-        if ws.id == monitor.active_workspace.id then
-            currentIdx = i
-            break
-        end
-    end
-    if currentIdx and currentIdx ~= index then
-        lastMoveDir[monitor.name] = index > currentIdx and 1 or -1
-    end
-    if not insert then
-        target(dest, true)
-        return
-    end
-    local moving = hl.get_active_window()
-    if not moving or not moving.mapped then return end
-    if not currentIdx or currentIdx == index then
-        M.detachIntoNewWorkspace(moving, lastMoveDir[monitor.name] or 1)
-        return
-    end
-    if dest.windows == 0 then
-        target(dest, true, moving)
-        return
-    end
-    local direction = index > currentIdx and 1 or -1
-    local insertIdx = insertIndexForMove(workspaces, currentIdx, index, direction)
-    local inserted = createInsertWorkspace(monitor, workspaces, insertIdx)
-    target(inserted, true, moving)
-    schedule()
+function M.select(index, move)
+    target(M.list(hl.get_active_monitor())[index], move)
 end
 
 hl.on("workspace.active", function(workspace)
@@ -464,13 +511,18 @@ end)
 
 for _, event in ipairs({ "window.close", "window.destroy" }) do
     hl.on(event, function(window)
-        if window then finishCarryForWindow(window) end
+        if window then
+            finishCarryForWindow(window)
+            local monitor = findAsideForWindow(window)
+            if monitor then aside[monitor] = nil end
+        end
         schedule()
     end)
 end
 
 hl.on("config.unload", function()
     for monitor in pairs(carried) do finishCarry(monitor) end
+    aside = {}
 end)
 
 for _, event in ipairs({
