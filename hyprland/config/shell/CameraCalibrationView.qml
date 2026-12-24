@@ -85,7 +85,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: 26
-            color: card.theme.surfaceContainerHigh
+            color: "#0e1016"
 
             Image {
                 id: feedImage
@@ -94,12 +94,8 @@ Rectangle {
                 cache: false
                 asynchronous: false
                 smooth: true
-                fillMode: Image.PreserveAspectCrop
+                fillMode: Image.PreserveAspectFit
                 visible: card.cam.previewActive && card.cam.previewFrameUrl.length > 0
-                transform: Scale {
-                    origin.x: feedImage.width / 2
-                    xScale: card.cam.previewMirrored ? -1 : 1
-                }
             }
 
             Column {
@@ -156,19 +152,6 @@ Rectangle {
                         color: card.theme.overviewInk
                     }
                 }
-            }
-
-            // Bottom-right Mirror Toggle
-            ShellButton {
-                anchors { right: parent.right; bottom: parent.bottom; margins: 14 }
-                theme: card.theme
-                width: 40; height: 40; radius: 20
-                color: card.cam.previewMirrored ? card.theme.primaryContainer : Qt.alpha(card.theme.sheetSurface, 0.84)
-                icon: "flip-horizontal-2"
-                iconSize: 18
-                iconTint: card.cam.previewMirrored ? card.theme.primary : card.theme.overviewInk
-                hint: card.cam.previewMirrored ? "Unmirror preview" : "Mirror preview"
-                onClicked: card.cam.togglePreviewMirrored()
             }
         }
 

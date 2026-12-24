@@ -186,16 +186,17 @@ Item {
                 // Live Video Feed
                 Image {
                     id: feedImage
+                    readonly property bool splitDebug: root.cam.debugOverlay && root.cam.defaultCamera?.name === "waytuber-camera"
                     anchors.fill: parent
                     source: root.cam.previewFrameUrl
                     cache: false
                     asynchronous: false
                     smooth: true
-                    fillMode: Image.PreserveAspectCrop
+                    fillMode: splitDebug ? Image.PreserveAspectFit : Image.PreserveAspectCrop
                     visible: root.cam.previewActive && root.cam.previewFrameUrl.length > 0
                     transform: Scale {
                         origin.x: feedImage.width / 2
-                        xScale: root.cam.previewMirrored ? -1 : 1
+                        xScale: (!feedImage.splitDebug && root.cam.previewMirrored) ? -1 : 1
                     }
                 }
 
