@@ -196,7 +196,6 @@ ShellRoot {
     Bar { id: bar; screen: root.mainScreen; shell: root; theme: palette }
     PillTheme { id: overlayColors }
     ClipboardPopup { id: clipboardPopup; shell: root; theme: bar.pillTheme }
-    CameraCalibrationWindow { id: cameraCalibrationWindow; shell: root; theme: bar.pillTheme }
     Overlays { id: overlays; shell: root; theme: overlayColors; showOsd: false }
     Authentication { id: authenticationController; shell: root }
     CaptureEndpoint {

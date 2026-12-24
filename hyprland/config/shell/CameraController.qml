@@ -55,22 +55,6 @@ Scope {
     property bool faceDetected: false
     property bool debugOverlay: false
     property bool calibrated: false
-    property bool calibrationOpen: false
-    property var calibrationState: ({
-        active: false,
-        completed: false,
-        step_id: "idle",
-        step_title: "",
-        instruction: "",
-        step_index: 0,
-        total_steps: 6,
-        step_progress: 0,
-        hold_progress: 0,
-        face_detected: false,
-        hands_detected: 0,
-        checklist: [],
-        profile_saved: false
-    })
     property string trackingCameraDevice: ""
     property bool idleEnabled: true
     property int camWidth: 1280
@@ -374,63 +358,20 @@ Scope {
         ]);
     }
 
-    function waytuberCameraNode() {
-        return cameraSources.find(n => n.name === "waytuber-camera") || defaultCamera;
-    }
-
-    function applyCalibrationState(data) {
-        if (!data || typeof data !== "object") return;
-        calibrationState = data;
-        if (typeof data.profile_saved === "boolean" && calibrated !== data.profile_saved) {
-            calibrated = data.profile_saved;
-        }
-    }
-
-    function runCalibrationMethod(method) {
+    function openStudio(tab) {
+        const target = tab || "calibrate";
+        shell.panel = "";
+        stopPreview();
         if (fixture) {
-            shell.fixtureEvent("camera", {action: method});
+            shell.fixtureEvent("camera", {action: "openStudio", tab: target});
             return;
         }
-        calActionProc.command = [
-            "busctl", "--user", "-j", "call",
-            "io.github.waytuber.Daemon",
-            "/io/github/waytuber/Daemon",
-            "io.github.waytuber.Daemon",
-            method
-        ];
-        calActionProc.running = true;
+        Quickshell.execDetached(["waytuber-studio", "--tab", target]);
     }
 
     function openCalibration() {
-        calibrationOpen = true;
-        shell.panel = "";
-        previewExpanded = false;
-        const target = waytuberCameraNode();
-        if (target) startPreview(target);
-        if (fixture) {
-            if (fixtureData.calibration) applyCalibrationState(fixtureData.calibration);
-            shell.fixtureEvent("camera", {action: "StartCalibration"});
-            return;
-        }
-        runCalibrationMethod("StartCalibration");
+        openStudio("calibrate");
     }
-
-    function closeCalibration() {
-        const wasActive = !!calibrationState.active;
-        calibrationOpen = false;
-        if (shell.panel !== "camera") stopPreview();
-        if (fixture) {
-            shell.fixtureEvent("camera", {action: "CancelCalibration"});
-            return;
-        }
-        if (wasActive) runCalibrationMethod("CancelCalibration");
-        postActionSync.restart();
-    }
-
-    function calibrationNext() { runCalibrationMethod("CalibrationNext"); }
-    function calibrationBack() { runCalibrationMethod("CalibrationBack"); }
-    function calibrationSkip() { runCalibrationMethod("CalibrationSkip"); }
-    function resetCalibration() { runCalibrationMethod("ResetCalibration"); }
 
     function resetPose() {
         dispatch(["Recalibrate"]);
@@ -438,13 +379,6 @@ Scope {
 
     onCameraSourcesChanged: {
         if (!fixture) probeDelay.restart();
-        if (calibrationOpen) {
-            const wt = waytuberCameraNode();
-            if (wt && (!previewActive || nodeSerial(wt) !== previewTargetSerial)) {
-                startPreview(wt);
-            }
-            return;
-        }
         if (previewActive && defaultCamera && nodeSerial(defaultCamera) !== previewTargetSerial) {
             startPreview(defaultCamera);
         } else if (previewActive && cameraSources.length === 0) {
@@ -460,12 +394,12 @@ Scope {
             if (root.shell.panel === "camera") {
                 root.refresh();
                 root.refreshModels();
-            } else if (!root.calibrationOpen && (root.previewActive || root.previewExpanded)) {
+            } else if (root.previewActive || root.previewExpanded) {
                 root.stopPreview();
             }
         }
         function onPillHiddenChanged() {
-            if (root.shell.pillHidden && !root.calibrationOpen && (root.previewActive || root.previewExpanded)) {
+            if (root.shell.pillHidden && (root.previewActive || root.previewExpanded)) {
                 root.stopPreview();
             }
         }
@@ -503,18 +437,6 @@ Scope {
                 }
             } else {
                 root.stopPreview();
-            }
-        }
-    }
-
-    Timer {
-        id: calibrationPoller
-        interval: 140
-        repeat: true
-        running: !root.fixture && root.calibrationOpen
-        onTriggered: {
-            if (!calStateReader.running && !calActionProc.running) {
-                calStateReader.running = true;
             }
         }
     }
@@ -633,37 +555,6 @@ Scope {
                     if (Array.isArray(list) && JSON.stringify(root.models) !== JSON.stringify(list)) {
                         root.models = list;
                     }
-                } catch (e) {}
-            }
-        }
-    }
-
-    Process {
-        id: calActionProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    const data = root.decodeBusctlJson(text);
-                    if (data) root.applyCalibrationState(data);
-                } catch (e) {}
-            }
-        }
-    }
-
-    Process {
-        id: calStateReader
-        command: [
-            "busctl", "--user", "-j", "call",
-            "io.github.waytuber.Daemon",
-            "/io/github/waytuber/Daemon",
-            "io.github.waytuber.Daemon",
-            "GetCalibrationState"
-        ]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    const data = root.decodeBusctlJson(text);
-                    if (data) root.applyCalibrationState(data);
                 } catch (e) {}
             }
         }
