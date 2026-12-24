@@ -178,7 +178,7 @@ Item {
                 Layout.minimumWidth: 0
                 implicitHeight: root.cam.previewExpanded
                     ? Math.round(Math.max(880, width) * 9 / 16)
-                    : 292
+                    : 304
                 Layout.preferredHeight: implicitHeight
                 radius: 26
                 color: root.theme.surfaceContainerHigh
@@ -337,19 +337,21 @@ Item {
                         }
 
                         Rectangle {
-                            visible: root.cam.waytuberOn && root.cam.physicalCameras.length > 1
+                            visible: root.cam.waytuberOn && root.cam.physicalCameras.length > 0
                             Layout.fillWidth: true
                             implicitHeight: 1
                             color: Qt.alpha(root.theme.overviewInk, 0.08)
                         }
 
                         Repeater {
-                            model: root.cam.waytuberOn && root.cam.physicalCameras.length > 1 ? root.cam.physicalCameras : []
+                            model: root.cam.waytuberOn ? root.cam.physicalCameras : []
                             Rectangle {
                                 id: trackCamRow
                                 required property var modelData
                                 readonly property string desc: modelData.description || modelData.name
-                                readonly property bool selected: root.cam.trackingCameraDevice === desc || root.cam.trackingCameraDevice === modelData.name
+                                readonly property bool selected: root.cam.trackingCameraDevice === desc
+                                    || root.cam.trackingCameraDevice === modelData.name
+                                    || (root.cam.trackingCameraDevice.length === 0 && root.cam.physicalCameras.length === 1)
                                 readonly property bool hovered: trackCamMouse.containsMouse
                                 Layout.fillWidth: true
                                 implicitHeight: 42
@@ -480,19 +482,6 @@ Item {
                             spacing: 4
 
                             ShellButton {
-                                visible: root.cam.waytuberOn
-                                theme: root.theme
-                                Layout.preferredWidth: 34; Layout.preferredHeight: 34
-                                radius: 17
-                                color: root.cam.debugOverlay ? root.theme.primaryContainer : "transparent"
-                                icon: "grid-2x2"
-                                iconSize: 17
-                                iconTint: root.cam.debugOverlay ? root.theme.primary : root.theme.overviewInk
-                                hint: root.cam.debugOverlay ? "Hide tracking debug overlay" : "Show tracking debug points"
-                                onClicked: root.cam.toggleDebugOverlay()
-                            }
-
-                            ShellButton {
                                 visible: root.cam.previewActive
                                 theme: root.theme
                                 Layout.preferredWidth: 34; Layout.preferredHeight: 34
@@ -552,7 +541,7 @@ Item {
                 // Waytuber Power Pill
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 56
+                    implicitHeight: 50
                     radius: 22
                     color: root.cam.waytuberEnabled ? root.theme.primaryContainer : root.theme.surfaceContainerHigh
                     Behavior on color { ColorAnimation { duration: 150 } }
@@ -609,7 +598,7 @@ Item {
                     }
                 }
 
-                // 2x2 Bento Tracking & Scene Tiles
+                // 2x2 Bento Tracking & Calibration Tiles
                 GridLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -632,13 +621,35 @@ Item {
                     }
 
                     BentoTile {
+                        iconName: "grid-2x2"
+                        label: "Debug"
+                        active: root.cam.debugOverlay
+                        onActivated: root.cam.toggleDebugOverlay()
+                    }
+
+                    BentoTile {
+                        iconName: "rotate-cw"
+                        label: "Calibrate"
+                        active: root.cam.calibratingFlash
+                        onActivated: root.cam.resetPose()
+                    }
+                }
+
+                // Compact VMC + Background Row
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    QuickChip {
+                        implicitHeight: 42
                         iconName: "activity"
                         label: "VMC"
                         active: root.cam.vmcEnabled
                         onActivated: root.cam.toggleVmc()
                     }
 
-                    BentoTile {
+                    QuickChip {
+                        implicitHeight: 42
                         iconName: "sun"
                         label: root.bgLabel(root.cam.backgroundKey)
                         active: root.cam.backgroundKey !== "studio"
@@ -656,7 +667,7 @@ Item {
                         readonly property bool selectable: root.cam.models.length > 1
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: 50
+                        implicitHeight: 46
                         radius: (selectable && modelMouse.containsMouse) || root.modelPickerOpen ? 18 : 22
                         color: root.modelPickerOpen ? root.theme.primaryContainer
                             : selectable && modelMouse.containsMouse ? root.theme.surfaceContainerHighest
@@ -699,7 +710,7 @@ Item {
                     Rectangle {
                         id: loadModelBtn
                         implicitWidth: loadRow.implicitWidth + 28
-                        implicitHeight: 50
+                        implicitHeight: 46
                         radius: loadMouse.containsMouse ? 18 : 22
                         color: loadMouse.containsMouse ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
                         Behavior on color { ColorAnimation { duration: 130 } }
@@ -770,6 +781,20 @@ Item {
             }
 
             QuickChip {
+                iconName: "grid-2x2"
+                label: "Debug"
+                active: root.cam.debugOverlay
+                onActivated: root.cam.toggleDebugOverlay()
+            }
+
+            QuickChip {
+                iconName: "rotate-cw"
+                label: "Calibrate"
+                active: root.cam.calibratingFlash
+                onActivated: root.cam.resetPose()
+            }
+
+            QuickChip {
                 iconName: root.cam.micEnabled ? "mic" : "mic-off"
                 label: "Mic"
                 active: root.cam.micEnabled
@@ -781,13 +806,6 @@ Item {
                 label: root.bgLabel(root.cam.backgroundKey)
                 active: root.cam.backgroundKey !== "studio"
                 onActivated: root.cam.cycleBackground()
-            }
-
-            QuickChip {
-                iconName: "rotate-cw"
-                label: "Reset"
-                active: false
-                onActivated: root.cam.resetPose()
             }
         }
     }

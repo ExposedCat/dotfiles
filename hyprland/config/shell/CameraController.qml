@@ -52,7 +52,9 @@ Scope {
     property int vmcPort: 39539
     property bool faceCamEnabled: false
     property bool faceCamActive: false
+    property bool faceDetected: false
     property bool debugOverlay: false
+    property bool calibratingFlash: false
     property string trackingCameraDevice: ""
     property bool idleEnabled: true
     property int camWidth: 1280
@@ -124,6 +126,8 @@ Scope {
         }
         const nextFaceActive = !!status.tracking?.camera_portal_active;
         if (faceCamActive !== nextFaceActive) faceCamActive = nextFaceActive;
+        const nextFaceDet = !!status.tracking?.face_detected;
+        if (faceDetected !== nextFaceDet) faceDetected = nextFaceDet;
         const nextTrackDev = status.tracking?.active_camera_device || status.tracking?.config?.camera_device || "";
         if (trackingCameraDevice !== nextTrackDev) trackingCameraDevice = nextTrackDev;
         const cc = status.camera_config;
@@ -353,7 +357,9 @@ Scope {
     }
 
     function resetPose() {
-        dispatch(["ResetPose"]);
+        calibratingFlash = true;
+        calibrateFlashTimer.restart();
+        dispatch(["Recalibrate"]);
     }
 
     onCameraSourcesChanged: {
@@ -418,6 +424,12 @@ Scope {
                 root.stopPreview();
             }
         }
+    }
+
+    Timer {
+        id: calibrateFlashTimer
+        interval: 700
+        onTriggered: root.calibratingFlash = false
     }
 
     Timer {
