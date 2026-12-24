@@ -335,6 +335,66 @@ Item {
                                 }
                             }
                         }
+
+                        Rectangle {
+                            visible: root.cam.waytuberOn && root.cam.physicalCameras.length > 1
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: Qt.alpha(root.theme.overviewInk, 0.08)
+                        }
+
+                        Repeater {
+                            model: root.cam.waytuberOn && root.cam.physicalCameras.length > 1 ? root.cam.physicalCameras : []
+                            Rectangle {
+                                id: trackCamRow
+                                required property var modelData
+                                readonly property string desc: modelData.description || modelData.name
+                                readonly property bool selected: root.cam.trackingCameraDevice === desc || root.cam.trackingCameraDevice === modelData.name
+                                readonly property bool hovered: trackCamMouse.containsMouse
+                                Layout.fillWidth: true
+                                implicitHeight: 42
+                                radius: 14
+                                color: selected ? root.theme.primaryContainer
+                                    : hovered ? root.theme.surfaceContainerHighest
+                                    : "transparent"
+                                RowLayout {
+                                    anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                                    spacing: 10
+                                    ShellIcon {
+                                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
+                                        name: "eye"
+                                        tint: trackCamRow.selected ? root.theme.primary : root.theme.overviewSecondary
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        text: trackCamRow.desc
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.family: root.theme.fontFamily
+                                        font.pixelSize: 15
+                                        font.weight: trackCamRow.selected ? Font.DemiBold : Font.Normal
+                                        color: trackCamRow.selected ? root.theme.primaryContainerInk : root.theme.overviewInk
+                                    }
+                                    ShellIcon {
+                                        visible: trackCamRow.selected
+                                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
+                                        name: "check"
+                                        tint: root.theme.primary
+                                    }
+                                }
+                                MouseArea {
+                                    id: trackCamMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.cam.selectTrackingCamera(trackCamRow.modelData);
+                                        root.cameraPickerOpen = false;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -418,6 +478,19 @@ Item {
                             id: actionRow
                             anchors.centerIn: parent
                             spacing: 4
+
+                            ShellButton {
+                                visible: root.cam.waytuberOn
+                                theme: root.theme
+                                Layout.preferredWidth: 34; Layout.preferredHeight: 34
+                                radius: 17
+                                color: root.cam.debugOverlay ? root.theme.primaryContainer : "transparent"
+                                icon: "grid-2x2"
+                                iconSize: 17
+                                iconTint: root.cam.debugOverlay ? root.theme.primary : root.theme.overviewInk
+                                hint: root.cam.debugOverlay ? "Hide tracking debug overlay" : "Show tracking debug points"
+                                onClicked: root.cam.toggleDebugOverlay()
+                            }
 
                             ShellButton {
                                 visible: root.cam.previewActive

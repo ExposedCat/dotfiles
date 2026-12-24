@@ -13,6 +13,7 @@ Scope {
         .filter(n => n && !n.audio)
     readonly property var cameraSources: candidates.filter(n =>
         n.properties?.["media.class"] === "Video/Source" && n.properties?.["media.role"] === "Camera")
+    readonly property var physicalCameras: cameraSources.filter(n => n.name !== "waytuber-camera")
     readonly property var cameraLinks: (fixture ? fixtureData.cameraLinks || [] : Pipewire.linkGroups.values)
         .filter(link => link && link.source
             && link.target?.name !== "dotfiles-camera-preview"
@@ -31,7 +32,7 @@ Scope {
             const match = cameraSources.find(n => n.name === defaultCameraName);
             if (match) return match;
         }
-        return cameraSources[0];
+        return physicalCameras.length > 0 ? physicalCameras[0] : cameraSources[0];
     }
     readonly property string defaultCameraLabel: defaultCamera
         ? (defaultCamera.description || defaultCamera.name) : "No camera"
@@ -50,6 +51,9 @@ Scope {
     property bool vmcEnabled: false
     property int vmcPort: 39539
     property bool faceCamEnabled: false
+    property bool faceCamActive: false
+    property bool debugOverlay: false
+    property string trackingCameraDevice: ""
     property bool idleEnabled: true
     property int camWidth: 1280
     property int camHeight: 720
@@ -64,6 +68,8 @@ Scope {
     property string previewFrameUrl: ""
     property string previewTargetSerial: ""
     property string previewCameraName: ""
+    property bool previewPendingRestart: false
+    property int previewRetries: 0
 
     readonly property bool waytuberOn: waytuberActive && waytuberEnabled
     readonly property bool cameraLive: waytuberOn && (cameraInUse || waytuberStreaming)
@@ -114,7 +120,12 @@ Scope {
             if (tc.vmc_port !== undefined) vmcPort = Number(tc.vmc_port);
             if (faceCamEnabled !== !!tc.camera_portal_enabled) faceCamEnabled = !!tc.camera_portal_enabled;
             if (idleEnabled !== !!tc.idle_enabled) idleEnabled = !!tc.idle_enabled;
+            if (debugOverlay !== !!tc.debug_overlay) debugOverlay = !!tc.debug_overlay;
         }
+        const nextFaceActive = !!status.tracking?.camera_portal_active;
+        if (faceCamActive !== nextFaceActive) faceCamActive = nextFaceActive;
+        const nextTrackDev = status.tracking?.active_camera_device || status.tracking?.config?.camera_device || "";
+        if (trackingCameraDevice !== nextTrackDev) trackingCameraDevice = nextTrackDev;
         const cc = status.camera_config;
         if (cc) {
             if (cc.width) camWidth = Number(cc.width);
@@ -162,18 +173,20 @@ Scope {
         const name = target.description || target.name || "Camera";
         previewActive = true;
         previewCameraName = name;
+        previewRetries = 0;
         if (fixture) {
             previewFrameUrl = fixtureData.cameraPreviewUrl || "";
             shell.fixtureEvent("camera", {action: "previewStart", id: target.id, name: name});
             return;
         }
-        if (previewProc.running && previewTargetSerial === serial) return;
+        if (previewProc.running && previewTargetSerial === serial && !previewPendingRestart) return;
         previewFrameUrl = "";
         previewTargetSerial = serial;
         if (previewProc.running) {
+            previewPendingRestart = true;
             previewProc.running = false;
-            previewRestartDelay.restart();
         } else {
+            previewPendingRestart = false;
             previewProc.running = true;
         }
     }
@@ -183,7 +196,8 @@ Scope {
         previewExpanded = false;
         previewFrameUrl = "";
         previewTargetSerial = "";
-        previewRestartDelay.stop();
+        previewPendingRestart = false;
+        previewRetries = 0;
         if (previewProc.running) previewProc.running = false;
         if (fixture) shell.fixtureEvent("camera", {action: "previewStop"});
     }
@@ -300,6 +314,17 @@ Scope {
         sendTracking();
     }
 
+    function toggleDebugOverlay() {
+        debugOverlay = !debugOverlay;
+        dispatch(["SetDebugOverlay", "b", debugOverlay ? "true" : "false"]);
+    }
+
+    function selectTrackingCamera(node) {
+        const target = node ? (node.name || node.description || "") : "auto";
+        trackingCameraDevice = node ? (node.description || node.name || "") : "";
+        dispatch(["SetTrackingCamera", "s", target]);
+    }
+
     function sendTracking() {
         dispatch([
             "ConfigureTracking", "bddbqbb",
@@ -375,11 +400,22 @@ Scope {
     }
 
     Timer {
-        id: previewRestartDelay
-        interval: 120
+        id: previewWatchdog
+        interval: 3500
+        running: !root.fixture && root.previewActive && root.previewFrameUrl.length === 0
         onTriggered: {
-            if (root.previewActive && root.previewTargetSerial.length > 0 && !previewProc.running) {
-                previewProc.running = true;
+            if (!root.previewActive || root.previewFrameUrl.length > 0) return;
+            if (root.previewRetries < 1 && root.defaultCamera) {
+                root.previewRetries += 1;
+                root.previewTargetSerial = root.nodeSerial(root.defaultCamera);
+                if (previewProc.running) {
+                    root.previewPendingRestart = true;
+                    previewProc.running = false;
+                } else {
+                    previewProc.running = true;
+                }
+            } else {
+                root.stopPreview();
             }
         }
     }
@@ -432,13 +468,17 @@ Scope {
         stdout: SplitParser {
             onRead: line => {
                 const trimmed = line.trim();
-                if (trimmed.startsWith("file://") && root.previewActive) {
+                if (trimmed.startsWith("file://") && root.previewActive && !root.previewPendingRestart) {
+                    root.previewRetries = 0;
                     root.previewFrameUrl = trimmed;
                 }
             }
         }
         onExited: (code, status) => {
-            if (root.previewActive && !previewRestartDelay.running) {
+            if (root.previewPendingRestart && root.previewActive && root.previewTargetSerial.length > 0) {
+                root.previewPendingRestart = false;
+                previewProc.running = true;
+            } else if (root.previewActive) {
                 root.previewActive = false;
                 root.previewExpanded = false;
                 root.previewFrameUrl = "";

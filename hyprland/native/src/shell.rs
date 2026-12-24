@@ -880,7 +880,7 @@ fn camera_preview(target: &str, fps: u32) -> Result<()> {
     .stderr(Stdio::null());
     unsafe {
         cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
             Ok(())
         });
     }
@@ -905,6 +905,7 @@ fn camera_preview(target: &str, fps: u32) -> Result<()> {
         .stdout
         .take()
         .context("taking gst-launch-1.0 stdout")?;
+    let reader_fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
     let _guard = PreviewGuard {
         child,
         paths: paths.clone(),
@@ -918,6 +919,24 @@ fn camera_preview(target: &str, fps: u32) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
 
     while !stop.load(Ordering::Relaxed) {
+        let mut pfd = libc::pollfd {
+            fd: reader_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
+        if ready == 0 {
+            continue;
+        }
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            break;
+        }
         let n = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
