@@ -196,6 +196,7 @@ ShellRoot {
     Bar { id: bar; screen: root.mainScreen; shell: root; theme: palette }
     PillTheme { id: overlayColors }
     ClipboardPopup { id: clipboardPopup; shell: root; theme: bar.pillTheme }
+    CameraCalibrationWindow { id: cameraCalibrationWindow; shell: root; theme: bar.pillTheme }
     Overlays { id: overlays; shell: root; theme: overlayColors; showOsd: false }
     Authentication { id: authenticationController; shell: root }
     CaptureEndpoint {
@@ -215,6 +216,7 @@ ShellRoot {
     IpcHandler {
         target: "shell"
         function toggle(panel: string): void { if (["launcher", "notifications", "calendar", "power", "connections", "ethernet", "bluetooth", "vpn", "camera", "media", "mixer", "system", "weather"].includes(panel)) root.toggle(panel); }
+        function calibration(): void { cameraController.openCalibration(); }
         function clipboard(position: string): void {
             try { clipboardPopup.toggle(JSON.parse(position)); }
             catch (error) { console.warn("Invalid clipboard position:", error); }

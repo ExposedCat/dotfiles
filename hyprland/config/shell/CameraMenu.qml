@@ -74,13 +74,13 @@ Item {
         }
 
         ColumnLayout {
-            anchors { fill: parent; leftMargin: 14; rightMargin: 14; topMargin: 12; bottomMargin: 12 }
-            spacing: 4
+            anchors { fill: parent; leftMargin: 16; rightMargin: 16; topMargin: 14; bottomMargin: 14 }
+            spacing: 6
 
             RowLayout {
                 Layout.fillWidth: true
                 ShellIcon {
-                    Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                    Layout.preferredWidth: 22; Layout.preferredHeight: 22
                     name: tile.iconName
                     tint: tile.active ? root.theme.primaryInk : root.theme.overviewInk
                 }
@@ -101,7 +101,7 @@ Item {
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.family: root.theme.fontFamily
-                font.pixelSize: 17
+                font.pixelSize: 18
                 font.weight: tile.active ? Font.Bold : Font.DemiBold
                 color: tile.active ? root.theme.primaryInk : root.theme.overviewInk
             }
@@ -482,6 +482,19 @@ Item {
                             spacing: 4
 
                             ShellButton {
+                                visible: root.cam.previewActive && root.cam.waytuberOn
+                                theme: root.theme
+                                Layout.preferredWidth: 34; Layout.preferredHeight: 34
+                                radius: 17
+                                color: root.cam.debugOverlay ? root.theme.primaryContainer : "transparent"
+                                icon: "grid-2x2"
+                                iconSize: 17
+                                iconTint: root.cam.debugOverlay ? root.theme.primary : root.theme.overviewInk
+                                hint: root.cam.debugOverlay ? "Hide tracking points" : "Show tracking points"
+                                onClicked: root.cam.toggleDebugOverlay()
+                            }
+
+                            ShellButton {
                                 visible: root.cam.previewActive
                                 theme: root.theme
                                 Layout.preferredWidth: 34; Layout.preferredHeight: 34
@@ -541,8 +554,8 @@ Item {
                 // Waytuber Power Pill
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 50
-                    radius: 22
+                    implicitHeight: 56
+                    radius: 24
                     color: root.cam.waytuberEnabled ? root.theme.primaryContainer : root.theme.surfaceContainerHigh
                     Behavior on color { ColorAnimation { duration: 150 } }
 
@@ -598,13 +611,13 @@ Item {
                     }
                 }
 
-                // 2x2 Bento Tracking & Calibration Tiles
+                // 2x2 Spacious Bento Tiles
                 GridLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     columns: 2
-                    columnSpacing: 8
-                    rowSpacing: 8
+                    columnSpacing: 10
+                    rowSpacing: 10
 
                     BentoTile {
                         iconName: root.cam.faceCamEnabled ? "eye" : "eye-off"
@@ -621,35 +634,14 @@ Item {
                     }
 
                     BentoTile {
-                        iconName: "grid-2x2"
-                        label: "Debug"
-                        active: root.cam.debugOverlay
-                        onActivated: root.cam.toggleDebugOverlay()
+                        objectName: "camera-calibrate-tile"
+                        iconName: "gauge"
+                        label: "Calibrate"
+                        active: root.cam.calibrated
+                        onActivated: root.cam.openCalibration()
                     }
 
                     BentoTile {
-                        iconName: "rotate-cw"
-                        label: "Calibrate"
-                        active: root.cam.calibratingFlash
-                        onActivated: root.cam.resetPose()
-                    }
-                }
-
-                // Compact VMC + Background Row
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    QuickChip {
-                        implicitHeight: 42
-                        iconName: "activity"
-                        label: "VMC"
-                        active: root.cam.vmcEnabled
-                        onActivated: root.cam.toggleVmc()
-                    }
-
-                    QuickChip {
-                        implicitHeight: 42
                         iconName: "sun"
                         label: root.bgLabel(root.cam.backgroundKey)
                         active: root.cam.backgroundKey !== "studio"
@@ -660,15 +652,15 @@ Item {
                 // Model + Load Footer Row
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 10
 
                     Rectangle {
                         id: modelPill
                         readonly property bool selectable: root.cam.models.length > 1
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: 46
-                        radius: (selectable && modelMouse.containsMouse) || root.modelPickerOpen ? 18 : 22
+                        implicitHeight: 50
+                        radius: (selectable && modelMouse.containsMouse) || root.modelPickerOpen ? 18 : 24
                         color: root.modelPickerOpen ? root.theme.primaryContainer
                             : selectable && modelMouse.containsMouse ? root.theme.surfaceContainerHighest
                             : root.theme.surfaceContainerHigh
@@ -676,7 +668,7 @@ Item {
                         Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
 
                         RowLayout {
-                            anchors { fill: parent; leftMargin: 14; rightMargin: 12 }
+                            anchors { fill: parent; leftMargin: 16; rightMargin: 14 }
                             spacing: 8
                             Text {
                                 Layout.fillWidth: true
@@ -710,8 +702,8 @@ Item {
                     Rectangle {
                         id: loadModelBtn
                         implicitWidth: loadRow.implicitWidth + 28
-                        implicitHeight: 46
-                        radius: loadMouse.containsMouse ? 18 : 22
+                        implicitHeight: 50
+                        radius: loadMouse.containsMouse ? 18 : 24
                         color: loadMouse.containsMouse ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
                         Behavior on color { ColorAnimation { duration: 130 } }
                         Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
@@ -788,10 +780,10 @@ Item {
             }
 
             QuickChip {
-                iconName: "rotate-cw"
+                iconName: "gauge"
                 label: "Calibrate"
-                active: root.cam.calibratingFlash
-                onActivated: root.cam.resetPose()
+                active: root.cam.calibrated
+                onActivated: root.cam.openCalibration()
             }
 
             QuickChip {
