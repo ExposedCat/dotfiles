@@ -44,6 +44,10 @@ pub fn main(args: &[String]) -> Result<()> {
         "brightness-set" => emit(&brightness_set(arg(args, 1)?, arg(args, 2)?.parse()?)?),
         "speed-test" => speed_test(),
         "server-watch" => server_watch(),
+        "camera-preview" => camera_preview(
+            arg(args, 1)?,
+            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(24),
+        ),
         "power" => match arg(args, 1)? {
             "server" => server_mode(),
             action => {
@@ -825,6 +829,131 @@ fn speed_test() -> Result<()> {
             Err(e)
         }
     }
+}
+
+fn find_jpeg_marker(haystack: &[u8], marker: [u8; 2], from: usize) -> Option<usize> {
+    if haystack.len() < from + 2 {
+        return None;
+    }
+    haystack[from..]
+        .windows(2)
+        .position(|w| w == marker)
+        .map(|i| from + i)
+}
+
+fn camera_preview(target: &str, fps: u32) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, stop.clone());
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, stop.clone());
+
+    let runtime_dir = runtime().unwrap_or_else(|_| PathBuf::from("/tmp"));
+    let pid = std::process::id();
+    let paths = [
+        runtime_dir.join(format!("dotfiles-cam-preview-{pid}-0.jpg")),
+        runtime_dir.join(format!("dotfiles-cam-preview-{pid}-1.jpg")),
+    ];
+
+    let mut cmd = Command::new("gst-launch-1.0");
+    cmd.args([
+        "-q",
+        "pipewiresrc",
+        &format!("target-object={target}"),
+        "stream-properties=props,node.name=dotfiles-camera-preview,application.name=dotfiles-camera-preview",
+        "!",
+        "videoconvert",
+        "!",
+        "jpegenc",
+        "quality=82",
+        "!",
+        "fdsink",
+        "fd=1",
+        "sync=false",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+
+    let mut child = cmd.spawn().context("launching gst-launch-1.0 camera preview")?;
+
+    struct PreviewGuard {
+        child: std::process::Child,
+        paths: [PathBuf; 2],
+    }
+    impl Drop for PreviewGuard {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            for p in &self.paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    let mut reader = child
+        .stdout
+        .take()
+        .context("taking gst-launch-1.0 stdout")?;
+    let _guard = PreviewGuard {
+        child,
+        paths: paths.clone(),
+    };
+
+    let min_interval = Duration::from_secs_f64(1.0 / fps.clamp(1, 60) as f64);
+    let mut chunk = vec![0u8; 65536];
+    let mut buf = Vec::with_capacity(131072);
+    let mut seq = 0u64;
+    let mut last_emit = Instant::now() - min_interval;
+    let mut stdout = std::io::stdout().lock();
+
+    while !stop.load(Ordering::Relaxed) {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        loop {
+            let Some(start) = find_jpeg_marker(&buf, [0xFF, 0xD8], 0) else {
+                buf.clear();
+                break;
+            };
+            if start > 0 {
+                buf.drain(..start);
+            }
+            let Some(end) = find_jpeg_marker(&buf, [0xFF, 0xD9], 2) else {
+                break;
+            };
+            let frame_len = end + 2;
+            let now = Instant::now();
+            if now.duration_since(last_emit) >= min_interval {
+                last_emit = now;
+                let path = &paths[(seq & 1) as usize];
+                if fs::write(path, &buf[..frame_len]).is_ok() {
+                    seq += 1;
+                    if writeln!(stdout, "file://{}?{seq}", path.display()).is_err()
+                        || stdout.flush().is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            buf.drain(..frame_len);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

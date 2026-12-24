@@ -14,13 +14,27 @@ Scope {
     readonly property var cameraSources: candidates.filter(n =>
         n.properties?.["media.class"] === "Video/Source" && n.properties?.["media.role"] === "Camera")
     readonly property var cameraLinks: (fixture ? fixtureData.cameraLinks || [] : Pipewire.linkGroups.values)
-        .filter(link => link && link.source && cameraSources.some(node => node.id === link.source.id))
+        .filter(link => link && link.source
+            && link.target?.name !== "dotfiles-camera-preview"
+            && cameraSources.some(node => node.id === link.source.id))
     readonly property var activeCameras: [...new Set(
         cameraLinks.filter(link => link.state === PwLinkState.Active).map(link => link.source)
     )]
     readonly property bool cameraInUse: activeCameras.length > 0
     readonly property var activeCameraNames: activeCameras.map(n => n.description || n.name)
     readonly property bool virtualCameraStreaming: activeCameras.some(n => n.name === "waytuber-camera")
+
+    property string defaultCameraName: ""
+    readonly property var defaultCamera: {
+        if (cameraSources.length === 0) return null;
+        if (defaultCameraName.length > 0) {
+            const match = cameraSources.find(n => n.name === defaultCameraName);
+            if (match) return match;
+        }
+        return cameraSources[0];
+    }
+    readonly property string defaultCameraLabel: defaultCamera
+        ? (defaultCamera.description || defaultCamera.name) : "No camera"
 
     property bool waytuberActive: false
     property bool waytuberEnabled: false
@@ -44,15 +58,29 @@ Scope {
     property string backgroundKey: "studio"
     property double ignorePollUntil: 0
 
-    readonly property bool indicatorVisible: cameraInUse || waytuberActive
+    property bool previewActive: false
+    property bool previewExpanded: false
+    property bool previewMirrored: true
+    property string previewFrameUrl: ""
+    property string previewTargetSerial: ""
+    property string previewCameraName: ""
+
+    readonly property bool waytuberOn: waytuberActive && waytuberEnabled
+    readonly property bool cameraLive: waytuberOn && (cameraInUse || waytuberStreaming)
+    readonly property bool indicatorVisible: waytuberOn || cameraInUse
+    readonly property bool overviewVisible: waytuberActive || cameraSources.length > 0
+
     readonly property string summary: {
-        if (waytuberActive) {
-            if (waytuberStreaming || virtualCameraStreaming) return "Waytuber streaming (" + (activeModelName || "avatar") + ")";
-            if (waytuberEnabled) return "Waytuber ready (" + (activeModelName || "avatar") + ")";
-            return "Waytuber (camera off)";
-        }
-        if (cameraInUse) return "Camera active (" + activeCameraNames.join(", ") + ")";
-        return "Camera";
+        if (cameraLive) return "Waytuber streaming (" + (activeModelName || "avatar") + ")";
+        if (waytuberOn) return "Waytuber ready (" + (activeModelName || "avatar") + ")";
+        if (cameraInUse) return "Camera in use (" + activeCameraNames.join(", ") + ")";
+        return defaultCamera ? "Camera (" + defaultCameraLabel + ")" : "Camera";
+    }
+
+    function nodeSerial(node) {
+        if (!node) return "";
+        const s = node.properties?.["object.serial"];
+        return s !== undefined && s !== null && String(s).length > 0 ? String(s) : String(node.id);
     }
 
     function applyStatus(status, fromPoll) {
@@ -107,7 +135,79 @@ Scope {
         return JSON.parse(outer.data[0]);
     }
 
+    function refreshDefaultCamera() {
+        if (fixture) {
+            defaultCameraName = fixtureData.defaultCameraName || "";
+            return;
+        }
+        if (!defaultCamReader.running) defaultCamReader.running = true;
+    }
+
+    function selectDefaultCamera(node) {
+        if (!node) return;
+        defaultCameraName = node.name || "";
+        if (fixture) {
+            shell.fixtureEvent("camera", {action: "setDefault", id: node.id, name: node.name});
+        } else {
+            Quickshell.execDetached(["wpctl", "set-default", String(node.id)]);
+            defaultCamSync.restart();
+        }
+        if (previewActive) startPreview(node);
+    }
+
+    function startPreview(node) {
+        const target = node || defaultCamera;
+        if (!target) return;
+        const serial = nodeSerial(target);
+        const name = target.description || target.name || "Camera";
+        previewActive = true;
+        previewCameraName = name;
+        if (fixture) {
+            previewFrameUrl = fixtureData.cameraPreviewUrl || "";
+            shell.fixtureEvent("camera", {action: "previewStart", id: target.id, name: name});
+            return;
+        }
+        if (previewProc.running && previewTargetSerial === serial) return;
+        previewFrameUrl = "";
+        previewTargetSerial = serial;
+        if (previewProc.running) {
+            previewProc.running = false;
+            previewRestartDelay.restart();
+        } else {
+            previewProc.running = true;
+        }
+    }
+
+    function stopPreview() {
+        previewActive = false;
+        previewExpanded = false;
+        previewFrameUrl = "";
+        previewTargetSerial = "";
+        previewRestartDelay.stop();
+        if (previewProc.running) previewProc.running = false;
+        if (fixture) shell.fixtureEvent("camera", {action: "previewStop"});
+    }
+
+    function togglePreview() {
+        if (previewActive) stopPreview();
+        else startPreview(defaultCamera);
+    }
+
+    function togglePreviewExpanded() {
+        if (!previewActive) {
+            startPreview(defaultCamera);
+            previewExpanded = true;
+            return;
+        }
+        previewExpanded = !previewExpanded;
+    }
+
+    function togglePreviewMirrored() {
+        previewMirrored = !previewMirrored;
+    }
+
     function refresh() {
+        refreshDefaultCamera();
         if (fixture) {
             const fx = fixtureData.waytuber;
             if (fx) {
@@ -147,6 +247,9 @@ Scope {
 
     function setCameraEnabled(enabled) {
         waytuberEnabled = !!enabled;
+        if (!enabled && previewActive && defaultCamera?.name === "waytuber-camera") {
+            stopPreview();
+        }
         dispatch(["SetCameraEnabled", "b", enabled ? "true" : "false"]);
     }
 
@@ -165,6 +268,7 @@ Scope {
             shell.fixtureEvent("camera", {action: "pick"});
             return;
         }
+        stopPreview();
         shell.panel = "";
         Quickshell.execDetached([
             "busctl", "--user", "call",
@@ -229,6 +333,11 @@ Scope {
 
     onCameraSourcesChanged: {
         if (!fixture) probeDelay.restart();
+        if (previewActive && defaultCamera && nodeSerial(defaultCamera) !== previewTargetSerial) {
+            startPreview(defaultCamera);
+        } else if (previewActive && cameraSources.length === 0) {
+            stopPreview();
+        }
     }
 
     Component.onCompleted: refresh()
@@ -239,6 +348,13 @@ Scope {
             if (root.shell.panel === "camera") {
                 root.refresh();
                 root.refreshModels();
+            } else if (root.previewActive || root.previewExpanded) {
+                root.stopPreview();
+            }
+        }
+        function onPillHiddenChanged() {
+            if (root.shell.pillHidden && (root.previewActive || root.previewExpanded)) {
+                root.stopPreview();
             }
         }
         function onFixtureDataChanged() {
@@ -250,6 +366,22 @@ Scope {
         id: probeDelay
         interval: 250
         onTriggered: root.refresh()
+    }
+
+    Timer {
+        id: defaultCamSync
+        interval: 250
+        onTriggered: root.refreshDefaultCamera()
+    }
+
+    Timer {
+        id: previewRestartDelay
+        interval: 120
+        onTriggered: {
+            if (root.previewActive && root.previewTargetSerial.length > 0 && !previewProc.running) {
+                previewProc.running = true;
+            }
+        }
     }
 
     Timer {
@@ -274,6 +406,44 @@ Scope {
         repeat: true
         running: !root.fixture && !root.waytuberActive
         onTriggered: root.refresh()
+    }
+
+    Process {
+        id: defaultCamReader
+        command: ["pw-metadata", "-n", "default", "0", "default.video.source"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const m = text.match(/value:'(\{[^']+\})'/);
+                if (m) {
+                    try {
+                        const parsed = JSON.parse(m[1]);
+                        if (typeof parsed.name === "string" && root.defaultCameraName !== parsed.name) {
+                            root.defaultCameraName = parsed.name;
+                        }
+                    } catch (e) {}
+                }
+            }
+        }
+    }
+
+    Process {
+        id: previewProc
+        command: [root.shell.helper, "shell", "camera-preview", root.previewTargetSerial, "24"]
+        stdout: SplitParser {
+            onRead: line => {
+                const trimmed = line.trim();
+                if (trimmed.startsWith("file://") && root.previewActive) {
+                    root.previewFrameUrl = trimmed;
+                }
+            }
+        }
+        onExited: (code, status) => {
+            if (root.previewActive && !previewRestartDelay.running) {
+                root.previewActive = false;
+                root.previewExpanded = false;
+                root.previewFrameUrl = "";
+            }
+        }
     }
 
     Process {

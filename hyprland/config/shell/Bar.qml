@@ -105,7 +105,7 @@ PanelWindow {
     property real weatherHeight: 220
     property real networkHeight: 270
     property real vpnHeight: 160
-    property real cameraHeight: 360
+    property real cameraHeight: 330
     property real bluetoothHeight: 340
     property real bluetoothTop: theme.panelGap
     property real powerHeight: 150
@@ -184,27 +184,27 @@ PanelWindow {
     readonly property int sideInset: 16
     readonly property int clockGap: 10
     readonly property int compactClockWidth: Math.ceil(clockMetrics.width) + 2
-    readonly property real compactContentWidth: compactClockWidth + clockGap + layoutChip.width
+    readonly property int compactContentWidth: compactClockWidth + clockGap + layoutChip.width
     readonly property real clockCenter: Math.round((width - compactContentWidth) / 2) + compactClockWidth / 2
-    readonly property real layoutLeft: clockCenter + compactClockWidth / 2 + clockGap
+    readonly property int layoutLeft: Math.round(clockCenter + compactClockWidth / 2 + clockGap)
     readonly property int notificationGap: 8
-    readonly property int notificationCompactWidth: notificationsMuted ? 24 : Math.max(24, notificationDot.width)
+    readonly property int notificationCompactWidth: notificationsMuted ? privacyButtonWidth
+        : Math.max(privacyButtonWidth, Math.ceil(compactBadgeMetrics.width) + 12)
     readonly property bool hasNotifications: shell.notifications.entries.length > 0
     readonly property bool hasUnreadNotifications: shell.notifications.unread > 0
     readonly property int notificationCount: shell.notifications.unread > 0 ? shell.notifications.unread : shell.notifications.entries.length
     readonly property bool notificationsMuted: shell.notifications.dnd
     readonly property bool showNotificationIndicator: notificationsMuted || hasNotifications
     readonly property int notificationSpace: showNotificationIndicator ? notificationGap + notificationCompactWidth : 0
-    readonly property int privacyGap: 8
+    readonly property int privacyGap: showNotificationIndicator ? privacyButtonSpacing : 8
     readonly property int privacyButtonWidth: 30
     readonly property int privacyIconSize: 18
     readonly property int privacyButtonSpacing: 6
     readonly property int privacyRightInset: Math.round((headerHeight - privacyButtonWidth) / 2)
-    readonly property bool cameraLive: shell.camera.cameraInUse || shell.camera.waytuberStreaming
     readonly property int privacyCount: Number(shell.audio.micInUse) + Number(shell.camera.indicatorVisible) + Number(shell.screenSharing)
     readonly property int privacySpace: privacyCount > 0 ? privacyGap + privacyCount * privacyButtonWidth + (privacyCount - 1) * privacyButtonSpacing : 0
     readonly property int compactRightSpace: privacySpace + notificationSpace
-    readonly property int compactRightInset: privacyCount > 0 ? privacyRightInset : sideInset
+    readonly property int compactRightInset: privacyCount > 0 || showNotificationIndicator ? privacyRightInset : sideInset
     readonly property real compactBaseWidth: 2 * sideInset + compactContentWidth
     readonly property real compactWidth: Math.ceil((sideInset + compactContentWidth + compactRightSpace + compactRightInset) / 2) * 2
     readonly property real compactRightExtra: compactWidth - compactBaseWidth
@@ -245,6 +245,7 @@ PanelWindow {
     readonly property real overviewOpacity: detailsOpacity * header.opacity
     PillTheme { id: colors }
     TextMetrics { id: clockMetrics; font: Qt.font({family: colors.fontFamily, pixelSize: 20, weight: Font.Medium, features: {"tnum": 1}}); text: "00:00" }
+    TextMetrics { id: compactBadgeMetrics; font: Qt.font({family: colors.fontFamily, pixelSize: 16, weight: Font.Bold, features: {"tnum": 1}}); text: bar.notificationCount > 99 ? "99+" : String(bar.notificationCount) }
 
     // This native surface never changes size or takes reserved app space.
     anchors { top: true; left: true; right: true }
@@ -278,6 +279,7 @@ PanelWindow {
     function dismiss() { endLauncherDrag(); shell.panel = ""; }
     function handleEscape() {
         if (shell.panel === "mixer" && activePane?.closeDevicePicker?.()) return;
+        if (shell.panel === "camera" && activePane?.handleEscape?.()) return;
         if (shell.panel === "credentials" && shell.credentials.active) shell.credentials.finish({response: 1});
         else dismiss();
     }
@@ -296,7 +298,7 @@ PanelWindow {
         // layout must not be resized to the compact pill while still visible.
         const portalWidth = portalPane?.desiredWidth || (shell.portal.data.kind === "share" ? 680 : shell.portal.data.kind === "access" ? 440 : 560);
         const maxHeight = name === "bluetooth" && panelCentered ? height - bluetoothY - 12 : height - 24;
-        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : ["ethernet", "vpn"].includes(name) ? 460 : name === "camera" ? 480 : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
+        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : ["ethernet", "vpn"].includes(name) ? 460 : name === "camera" ? (shell.camera.previewExpanded ? Math.min(width - 48, 1040) : shell.camera.waytuberActive ? 820 : 580) : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
         paneHeight = Math.min(maxHeight, name === "authentication" ? (authenticationPane?.desiredHeight || 260) : name === "credentials" ? (credentialPane?.desiredHeight || 340) : name === "portal" ? (portalPane?.desiredHeight || 428) : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "camera" ? cameraHeight : name === "ethernet" ? networkHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
         retain(name); shownPanel = name;
     }
@@ -313,6 +315,11 @@ PanelWindow {
     Connections {
         target: bar.authenticationPane
         function onDesiredHeightChanged() { if (bar.shell.panel === "authentication") bar.selectPanel("authentication"); }
+    }
+    Connections {
+        target: bar.shell.camera
+        function onPreviewExpandedChanged() { if (bar.shell.panel === "camera") bar.selectPanel("camera"); }
+        function onWaytuberActiveChanged() { if (bar.shell.panel === "camera") bar.selectPanel("camera"); }
     }
     onWidthChanged: { if (shell.panel) selectPanel(shell.panel); }
     onHeightChanged: { if (shell.panel) selectPanel(shell.panel); }
@@ -441,7 +448,7 @@ PanelWindow {
                         font.family: colors.fontFamily
                         font.features: colors.textFont.features
                         font.weight: bar.detailsOpacity > 0.3 ? Font.DemiBold : Font.Medium
-                        font.letterSpacing: -0.2 - 1.8 * bar.detailsOpacity
+                        font.letterSpacing: -1.8 * bar.detailsOpacity
                         font.pixelSize: Math.round(20 + (62 - 20) * bar.detailsOpacity)
                         color: colors.overviewInk
                     }
@@ -463,7 +470,7 @@ PanelWindow {
                 Rectangle {
                     id: layoutChip
                     readonly property real compactX: bar.layoutLeft - pill.x
-                    width: layoutLabel.implicitWidth + 16
+                    width: Math.ceil(layoutLabel.implicitWidth) + 16
                     height: 26
                     radius: 13
                     x: Math.round(compactX)
@@ -473,7 +480,8 @@ PanelWindow {
                     visible: !bar.feedbackReveal && opacity > 0
                     Text {
                         id: layoutLabel
-                        anchors.centerIn: parent
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
                         text: bar.shell.layoutLabel
                         font.family: colors.fontFamily
                         font.pixelSize: 15
@@ -502,7 +510,8 @@ PanelWindow {
                         name: bar.shell.appearance.dark ? "moon" : "sun"
                         tint: colors.overviewInk
                         width: 22; height: 22
-                        anchors.centerIn: parent
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
                         opacity: bar.detailsOpacity
                         visible: opacity > 0
                     }
@@ -513,9 +522,9 @@ PanelWindow {
                     readonly property real compactX: bar.feedbackReveal ? bar.sideInset : layoutChip.compactX + layoutChip.width + bar.notificationGap
                     readonly property real expandedX: bar.popupX + bar.popupWidth - bar.overviewInset - expandedSize - pill.x
                     x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
-                    y: Math.round(5 + 17 * bar.detailsOpacity)
+                    y: Math.round(bar.privacyRightInset + (22 - bar.privacyRightInset) * bar.detailsOpacity)
                     width: Math.round(bar.notificationCompactWidth + (expandedSize - bar.notificationCompactWidth) * bar.detailsOpacity)
-                    height: Math.round(32 + (expandedSize - 32) * bar.detailsOpacity)
+                    height: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * bar.detailsOpacity)
                     radius: hovered || activeFocus ? 17 : height / 2
                     color: Qt.alpha(hovered || activeFocus ? colors.surfaceContainerHighest : colors.primaryContainer, bar.detailsOpacity)
                     opacity: bar.showNotificationIndicator ? 1 : bar.detailsOpacity
@@ -524,11 +533,19 @@ PanelWindow {
                     theme: colors
                     hint: bar.notificationsMuted ? "Notifications muted" : "Notifications"
                     onClicked: bar.openPanel("notifications")
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: colors.compactChipSurface
+                        opacity: bar.notificationsMuted ? 1 - bar.detailsOpacity : 0
+                        visible: opacity > 0
+                    }
                     ShellIcon {
-                        name: "bell-off"
-                        tint: colors.tertiary
-                        width: 20; height: 20
-                        anchors.centerIn: parent
+                        name: "bell-off-solid"
+                        tint: colors.compactInk
+                        width: bar.privacyIconSize; height: bar.privacyIconSize
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
                         opacity: bar.notificationsMuted ? 1 - bar.detailsOpacity : 0
                         visible: opacity > 0
                     }
@@ -536,15 +553,17 @@ PanelWindow {
                         name: bar.notificationsMuted ? "bell-off" : "bell"
                         tint: colors.primaryContainerInk
                         width: 22; height: 22
-                        anchors.centerIn: parent
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
                         opacity: bar.detailsOpacity
                         visible: opacity > 0
                     }
                     Rectangle {
                         id: notificationDot
                         objectName: "pillNotificationDot"
-                        readonly property int badgeH: 23
-                        width: Math.max(badgeH, badgeLabel.implicitWidth + 12)
+                        readonly property int expandedBadgeH: 24
+                        readonly property int badgeH: Math.round(bar.privacyButtonWidth + (expandedBadgeH - bar.privacyButtonWidth) * bar.detailsOpacity)
+                        width: Math.max(badgeH, Math.ceil(badgeLabel.implicitWidth) + 12)
                         height: badgeH
                         radius: badgeH / 2
                         x: Math.round((parent.width - width) / 2 + 16 * bar.detailsOpacity)
@@ -558,12 +577,13 @@ PanelWindow {
                         visible: bar.hasNotifications && opacity > 0
                         Text {
                             id: badgeLabel
-                            anchors.centerIn: parent
+                            x: Math.round((parent.width - width) / 2)
+                            y: Math.round((parent.height - height) / 2)
                             text: bar.notificationCount > 99 ? "99+" : String(bar.notificationCount)
                             textFormat: Text.PlainText
                             font.family: colors.fontFamily
-                            font.pixelSize: 14
-                            font.weight: Font.ExtraBold
+                            font.pixelSize: Math.round(16 + (13 - 16) * bar.detailsOpacity)
+                            font.weight: Font.Bold
                             font.features: colors.textFont.features
                             color: bar.hasUnreadNotifications
                                 ? (bar.detailsOpacity > 0.5 ? colors.tertiaryInk : colors.primaryInk)
@@ -572,7 +592,7 @@ PanelWindow {
                     }
                 }
                 Row {
-                    x: layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
+                    x: Math.round(layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap)
                     y: bar.privacyRightInset
                     spacing: bar.privacyButtonSpacing
                     opacity: 1 - bar.detailsOpacity
@@ -596,10 +616,9 @@ PanelWindow {
                         theme: colors
                         width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
                         iconSize: bar.privacyIconSize
-                        badgeColor: bar.cameraLive ? colors.green : colors.compactChipSurface
-                        iconTint: bar.cameraLive ? colors.greenInk
-                            : bar.shell.camera.waytuberEnabled ? colors.compactInk : Qt.alpha(colors.compactInk, 0.72)
-                        icon: bar.cameraLive || bar.shell.camera.waytuberEnabled ? "video-solid" : "video-off-solid"
+                        badgeColor: bar.shell.camera.cameraLive ? colors.green : colors.compactChipSurface
+                        iconTint: bar.shell.camera.cameraLive ? colors.greenInk : colors.compactInk
+                        icon: bar.shell.camera.waytuberOn ? "video-solid" : "video-off-solid"
                         hint: bar.shell.camera.summary
                         onClicked: bar.openPanel("camera")
                     }
@@ -633,15 +652,15 @@ PanelWindow {
             }
             Item {
                 id: panelLoader
-                readonly property real inset: ["mixer", "power"].includes(bar.shownPanel) ? bar.overviewInset
+                readonly property real inset: ["mixer", "power", "camera"].includes(bar.shownPanel) ? bar.overviewInset
                     : bar.shownPanel === "calendar" ? bar.calendarInset
                     : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 12 : 24
                 readonly property real bottomInset: ["notifications", "calendar"].includes(bar.shownPanel) ? y : inset
                 // Give these scroll views the full height. Their own margins
                 // add the inset at the end of the scroll range.
-                readonly property bool scrollsToBottom: ["launcher", "notifications", "calendar", "bluetooth", "vpn", "weather", "media", "mixer"].includes(bar.shownPanel)
+                readonly property bool scrollsToBottom: ["launcher", "notifications", "calendar", "bluetooth", "vpn", "camera", "weather", "media", "mixer"].includes(bar.shownPanel)
                 x: bar.launcherDragged ? inset : Math.round((bar.width - bar.paneWidth) / 2) - pill.x + inset
-                y: ["mixer", "calendar", "power"].includes(bar.shownPanel) ? inset : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 8 : 16
+                y: ["mixer", "calendar", "power", "camera"].includes(bar.shownPanel) ? inset : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 8 : 16
                 width: bar.paneWidth - inset * 2
                 height: bar.paneHeight - y - (scrollsToBottom ? 0 : bottomInset)
                 readonly property var item: bar.shownPanel ? paneSlots.itemAt(bar.paneNames.indexOf(bar.shownPanel))?.item || null : null
@@ -754,9 +773,9 @@ PanelWindow {
         id: cameraComponent
         CameraMenu {
             shell: bar.shell; theme: colors
-            scrollBottomPadding: panelLoader.bottomInset
-            onImplicitHeightChanged: bar.cameraHeight = Math.min(540, implicitHeight + 40)
-            Component.onCompleted: bar.cameraHeight = Math.min(540, implicitHeight + 40)
+            bottomMargin: panelLoader.bottomInset
+            onImplicitHeightChanged: bar.cameraHeight = Math.min(bar.height - 32, implicitHeight + 2 * bar.overviewInset)
+            Component.onCompleted: bar.cameraHeight = Math.min(bar.height - 32, implicitHeight + 2 * bar.overviewInset)
         }
     }
     Component {
