@@ -22,7 +22,9 @@ Scope {
     readonly property bool micMuted: fixture ? !!fixtureData.micMuted : source && source.audio ? source.audio.muted : false
     // An AudioSink can feed a recording stream through its monitor ports.
     readonly property var micLinks: (fixture ? fixtureData.micLinks || [] : Pipewire.linkGroups.values)
-        .filter(link => link?.source?.type === PwNodeType.AudioSource && link.target?.type === PwNodeType.AudioInStream)
+        .filter(link => link?.source?.type === PwNodeType.AudioSource
+            && link.target?.type === PwNodeType.AudioInStream
+            && !(link.target.name || "").startsWith("waytuber-"))
     readonly property var activeMics: [...new Set(micLinks.filter(link => link.state === PwLinkState.Active).map(link => link.source))]
     readonly property bool micInUse: activeMics.length > 0
     readonly property bool activeMicsMuted: micInUse && (fixture ? micMuted : activeMics.every(node => node.audio?.muted))

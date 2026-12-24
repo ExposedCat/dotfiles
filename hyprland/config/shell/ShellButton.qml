@@ -40,7 +40,8 @@ Rectangle {
     Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
     RowLayout {
         id: content
-        anchors.centerIn: parent
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
         spacing: 7
         ShellIcon {
             name: root.icon
