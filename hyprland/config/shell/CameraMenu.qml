@@ -348,18 +348,21 @@ Item {
                     Rectangle {
                         id: camSelectorPill
                         objectName: "cameraDefaultButton"
-                        Layout.maximumWidth: parent.width - actionPill.implicitWidth - 8
-                        implicitWidth: Math.min(Layout.maximumWidth, camSelRow.implicitWidth + 24)
+                        readonly property real reserveRight: actionPill.visible ? actionPill.implicitWidth + 8 : 0
+                        readonly property real maxPillWidth: Math.max(120, parent.width - reserveRight)
+                        readonly property real naturalWidth: 14 + 18 + 8 + camSelText.implicitWidth + (camSelChevron.visible ? 8 + 16 : 0) + 14
+                        Layout.preferredWidth: Math.min(maxPillWidth, naturalWidth)
+                        Layout.maximumWidth: maxPillWidth
                         implicitHeight: 42
                         radius: 21
                         color: root.cameraPickerOpen ? root.theme.primaryContainer
-                            : camSelMouse.containsMouse ? Qt.alpha(root.theme.surfaceContainerHighest, 0.92)
+                            : camSelMouse.containsMouse && camSelMouse.enabled ? Qt.alpha(root.theme.surfaceContainerHighest, 0.92)
                             : Qt.alpha(root.theme.sheetSurface, 0.84)
                         Behavior on color { ColorAnimation { duration: 130 } }
 
                         RowLayout {
                             id: camSelRow
-                            anchors { fill: parent; leftMargin: 14; rightMargin: 12 }
+                            anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                             spacing: 8
                             ShellIcon {
                                 Layout.preferredWidth: 18; Layout.preferredHeight: 18
@@ -367,6 +370,7 @@ Item {
                                 tint: root.cam.defaultCamera ? root.theme.primary : root.theme.overviewSecondary
                             }
                             Text {
+                                id: camSelText
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: root.cam.defaultCameraLabel
@@ -378,6 +382,7 @@ Item {
                                 color: root.cameraPickerOpen ? root.theme.primaryContainerInk : root.theme.overviewInk
                             }
                             ShellIcon {
+                                id: camSelChevron
                                 visible: root.cam.cameraSources.length > 0
                                 Layout.preferredWidth: 16; Layout.preferredHeight: 16
                                 name: root.cameraPickerOpen ? "chevron-down" : "chevron-up"
@@ -403,6 +408,7 @@ Item {
                     // Floating Preview Actions Pill
                     Rectangle {
                         id: actionPill
+                        visible: root.cam.previewActive || !!root.cam.defaultCamera
                         implicitHeight: 42
                         implicitWidth: actionRow.implicitWidth + 8
                         radius: 21
@@ -567,19 +573,20 @@ Item {
                     }
                 }
 
-                // Model + Load + Reset Footer Row
+                // Model + Load Footer Row
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
 
                     Rectangle {
                         id: modelPill
+                        readonly property bool selectable: root.cam.models.length > 1
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         implicitHeight: 50
-                        radius: modelMouse.containsMouse || root.modelPickerOpen ? 18 : 22
+                        radius: (selectable && modelMouse.containsMouse) || root.modelPickerOpen ? 18 : 22
                         color: root.modelPickerOpen ? root.theme.primaryContainer
-                            : modelMouse.containsMouse ? root.theme.surfaceContainerHighest
+                            : selectable && modelMouse.containsMouse ? root.theme.surfaceContainerHighest
                             : root.theme.surfaceContainerHigh
                         Behavior on color { ColorAnimation { duration: 130 } }
                         Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
@@ -599,7 +606,7 @@ Item {
                                 color: root.modelPickerOpen ? root.theme.primaryContainerInk : root.theme.overviewInk
                             }
                             ShellIcon {
-                                visible: root.cam.models.length > 1
+                                visible: modelPill.selectable
                                 Layout.preferredWidth: 16; Layout.preferredHeight: 16
                                 name: root.modelPickerOpen ? "chevron-up" : "chevron-down"
                                 tint: root.modelPickerOpen ? root.theme.primary : root.theme.overviewSecondary
@@ -610,36 +617,46 @@ Item {
                             id: modelMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (root.cam.models.length > 1) root.modelPickerOpen = !root.modelPickerOpen;
-                                else root.cam.pickModel();
-                            }
+                            enabled: modelPill.selectable
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: root.modelPickerOpen = !root.modelPickerOpen
                         }
                     }
 
-                    ShellButton {
-                        theme: root.theme
-                        Layout.preferredWidth: 50; Layout.preferredHeight: 50
-                        radius: hovered ? 18 : 22
-                        color: hovered ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
-                        icon: "folder"
-                        iconSize: 20
-                        iconTint: root.theme.overviewInk
-                        hint: "Load model…"
-                        onClicked: root.cam.pickModel()
-                    }
+                    Rectangle {
+                        id: loadModelBtn
+                        implicitWidth: loadRow.implicitWidth + 28
+                        implicitHeight: 50
+                        radius: loadMouse.containsMouse ? 18 : 22
+                        color: loadMouse.containsMouse ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: 130 } }
+                        Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
 
-                    ShellButton {
-                        theme: root.theme
-                        Layout.preferredWidth: 50; Layout.preferredHeight: 50
-                        radius: hovered ? 18 : 22
-                        color: hovered ? root.theme.surfaceContainerHighest : root.theme.surfaceContainerHigh
-                        icon: "rotate-cw"
-                        iconSize: 20
-                        iconTint: root.theme.overviewInk
-                        hint: "Reset pose"
-                        onClicked: root.cam.resetPose()
+                        RowLayout {
+                            id: loadRow
+                            anchors.centerIn: parent
+                            spacing: 8
+                            ShellIcon {
+                                Layout.preferredWidth: 18; Layout.preferredHeight: 18
+                                name: "folder"
+                                tint: root.theme.overviewInk
+                            }
+                            Text {
+                                text: "Load"
+                                font.family: root.theme.fontFamily
+                                font.pixelSize: 17
+                                font.weight: Font.DemiBold
+                                color: root.theme.overviewInk
+                            }
+                        }
+
+                        MouseArea {
+                            id: loadMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.cam.pickModel()
+                        }
                     }
                 }
             }
