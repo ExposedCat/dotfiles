@@ -88,7 +88,7 @@ service setup.
 | [Responsiveness](services/responsiveness/manage) | OS/session RAM protection (`uresourced`), compositor/shell CPU & I/O priority, container throttling, `io.cost`, and VM writeback tuning. |
 | [mDNS](services/mdns/manage) | Resolve `.local` hostnames. Use `check` to verify. |
 | [Dev container](containers/dev/Containerfile) | Build dependencies, Fish, `tito`, and the GitHub CLI, exported to the host under `~/.local/bin/` (COPR builds are triggered from the web UI after pushing a `tito` tag; no COPR API token needed). Rerun `containers/dev/setup-host-commands` inside `dev` if a package update replaces the Flatpak or `xdg-open` forwarding. |
-| [Agent setup](claude/install) | Install shared global instructions, repo skills, and Brevlada MCP across Codex, Claude, Antigravity, and OpenCode. Copilot and Kimi share the skills. |
+| [Agent setup](claude/install) | Install Claude's `CLAUDE.md`, shared global `AGENTS.md` (Codex, Antigravity, OpenCode), repo skills, and Brevlada MCP. Copilot and Kimi share the skills. |
 
 Build output, local snapshots, and preview artifacts stay outside this checkout.
 Use the [isolated GUI skill](codex/skills/isolated-gui/SKILL.md) for GUI checks.

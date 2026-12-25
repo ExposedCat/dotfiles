@@ -72,7 +72,7 @@ link_skills Copilot "$HOME/.copilot"
 link_skills Kimi "$HOME/.kimi-code"
 
 install -Dm0644 -- "$directory/../codex/AGENTS.md" "$codex_instructions"
-link_instructions "$claude_directory/CLAUDE.md"
+install -Dm0644 -- "$directory/CLAUDE.md" "$claude_directory/CLAUDE.md"
 link_instructions "$antigravity_home/AGENTS.md"
 link_instructions "$antigravity_directory/AGENTS.md"
 link_instructions "$opencode_directory/AGENTS.md"
