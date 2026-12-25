@@ -107,15 +107,16 @@ hl.window_rule({
     name = "telegram-media-viewer",
     match = { class = telegramClass, title = telegramViewer },
     float = true,
-    -- Telegram clears its windowed-mode flag on a maximized configure, but not
-    -- on a forced fullscreen configure. That flag disables click-to-close.
-    -- Keep the monitor covered while giving Telegram its normal preview state.
-    fullscreen_state = "2 1",
+    size = { "monitor_w", "monitor_h" },
+    move = { 0, 0 },
+    rounding = 0,
+    -- Keep Hyprland internal fullscreen off so Telegram stays rendered behind
+    -- the translucent overlay (avoiding wallpaper flashes on fade-out), while
+    -- giving Telegram its maximized client state so click-to-close works.
+    fullscreen_state = "0 1",
     sync_fullscreen = false,
     no_anim = true,
-    -- Open fullscreen immediately, without a floating-size or pop-in transition.
-    -- Ignore Qt's remembered output and maximize requests on the way to fullscreen.
-    suppress_event = "maximize fullscreenoutput",
+    suppress_event = "fullscreen maximize fullscreenoutput",
 })
 
 -- Telegram's Wayland Mini Apps run in a frameless GTK4/WebKitGTK -webviewhelper
