@@ -38,6 +38,7 @@ RUN dnf install -y \
     xprop \
     xdotool \
     openbox \
+    mutter \
     ImageMagick \
     dbus-daemon \
     gtk3 nss alsa-lib mesa-libgbm libnotify libsecret libXScrnSaver libXtst \

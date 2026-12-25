@@ -16,6 +16,7 @@ from xml.sax.saxutils import escape
 
 
 ISOLATION_VERSION = 3
+PARENT_CONTAINER = "dev"
 STRIPPED_ENV = [
     "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "XAUTHLOCALHOSTNAME",
     "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE",
@@ -205,7 +206,7 @@ class Session:
         owned_directory(self.path)
         return owned_directory(self.path / "runtime", mode=0o700 if create else None, create=create)
 
-    def verify_mount_isolation(self):
+    def verify_mount_isolation(self, prefix=()):
         private_tmp = self.private_tmp()
         private_runtime = self.private_runtime()
         mounts = [("/tmp", private_tmp), ("/tmp/.X11-unix", private_tmp / ".X11-unix")]
@@ -224,11 +225,12 @@ if os.readlink("/proc/self/ns/mnt") == outer_namespace:
     raise SystemExit("Mount namespace is shared with the caller")
 '''
         try:
-            subprocess.run(self.command([binary("python3"), "-c", probe,
-                                          json.dumps([targets, expected, shared, namespace()["mnt"]])]),
+            subprocess.run([*prefix, *self.command([binary("python3"), "-c", probe,
+                                                    json.dumps([targets, expected, shared, namespace()["mnt"]])])],
                            check=True, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.SubprocessError) as error:
-            raise RuntimeError("Private filesystem isolation could not be verified; refusing to start display server") from error
+            detail = (error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)).strip()
+            raise RuntimeError(f"Private filesystem isolation could not be verified; refusing to start display server: {detail}") from error
 
     def check_host_sockets(self):
         current_x11 = x11_snapshot()
@@ -253,14 +255,14 @@ if os.readlink("/proc/self/ns/mnt") == outer_namespace:
             probe.close()
         raise RuntimeError("A foreign abstract X11 listener occupies this display; refusing GUI work")
 
-    def spawn(self, command, env, log, cwd=None, pass_fds=()):
+    def spawn(self, command, env, log, cwd=None, pass_fds=(), prefix=()):
         executable = shutil.which(command[0], path=env.get("PATH"))
         if executable and Path(executable).resolve().name == "distrobox-host-exec":
             raise RuntimeError("Host-forwarding commands are unsupported; run this backend natively in its environment")
         env = dict(env)
         env["ISOLATED_GUI_SESSION"] = self.state["token"]
         with (self.path / log).open("ab") as output:
-            process = subprocess.Popen(self.command(command, pass_fds), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            process = subprocess.Popen([*prefix, *self.command(command, pass_fds)], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True, pass_fds=pass_fds)
         record = identity(process.pid)
         record.update({"command": command, "log": str(self.path / log)})
@@ -356,13 +358,36 @@ if os.readlink("/proc/self/ns/mnt") == outer_namespace:
         self.state["services"]["wm"] = record
         self.save()
 
+    def parent_container(self, *options):
+        return [binary("podman"), "exec", "--user", str(os.getuid()), *options, PARENT_CONTAINER]
+
+    def spawn_parent_compositor(self, size):
+        # Podman's client does not forward signals, so record the process it
+        # starts: the container shares the host PID namespace.
+        pid_path = self.path / "mutter.pid"
+        pid_path.unlink(missing_ok=True)
+        env = self.service_environment({"DBUS_SESSION_BUS_ADDRESS": self.state["bus"]})
+        exposed = ["TMPDIR", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "ISOLATED_GUI_SESSION"]
+        prefix = [*self.parent_container(*(f"--env={name}" for name in exposed)),
+                  "/bin/sh", "-c", 'echo $$ > "$0"; exec "$@"', str(pid_path)]
+        client, record = self.spawn(["/usr/bin/mutter", "--headless", "--wayland", "--no-x11", "--virtual-monitor", size],
+                                    env, "mutter.log", prefix=prefix)
+        for _ in range(200):
+            if client.poll() is not None:
+                raise RuntimeError(f"Private headless mutter did not start in {PARENT_CONTAINER}; inspect mutter.log")
+            if pid_path.exists() and (pid := pid_path.read_text().strip()):
+                record.update(identity(int(pid)))
+                return client, record
+            time.sleep(0.05)
+        raise RuntimeError("Private headless mutter did not report its PID; inspect mutter.log")
+
     def start_hyprland(self, size, runtime):
         for entry in list(runtime.glob("wayland-*")):
             entry.unlink(missing_ok=True)
         shutil.rmtree(runtime / "hypr", ignore_errors=True)
+        self.verify_mount_isolation(self.parent_container())
         self.start_bus(runtime)
-        mutter_env = self.service_environment({"DBUS_SESSION_BUS_ADDRESS": self.state["bus"]})
-        mutter, record = self.spawn([binary("mutter"), "--headless", "--wayland", "--no-x11", "--virtual-monitor", size], mutter_env, "mutter.log")
+        mutter, record = self.spawn_parent_compositor(size)
         self.state["services"]["host_compositor"] = record
         self.save()
         mutter_socket = None
@@ -414,7 +439,7 @@ if os.readlink("/proc/self/ns/mnt") == outer_namespace:
 
     def start(self, size, render, backend="x11"):
         required_bins = (
-            ["bwrap", "dbus-daemon", "mutter", "Hyprland", "hyprctl", "grim"]
+            ["bwrap", "dbus-daemon", "podman", "Hyprland", "hyprctl", "grim"]
             if backend == "hyprland"
             else ["bwrap", "Xvfb", "dbus-daemon", "openbox", "xdpyinfo", "xprop", "xdotool", "import"]
         )

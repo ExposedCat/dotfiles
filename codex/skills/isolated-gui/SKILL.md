@@ -7,7 +7,7 @@ description: Run Linux GUI applications and diagnostics on a private virtual des
 
 This user requires agent-owned GUI work to stay off their working desktop. Use this skill for every test or diagnostic that creates windows, including ignored GTK/WebKit tests. Prefer non-GUI APIs when they exercise the required behavior. Explicit requests to control an existing user application or browser tab remain scoped to that application.
 
-Use the helper in `scripts/desktop.py`: it supports a private X11 desktop (`--backend x11`, default: Xvfb + Openbox in `dev`) and a private headless Wayland/Hyprland desktop (`--backend hyprland`: headless `mutter` + nested `Hyprland` on the host, including Flatpak apps). Both backends create a private D-Bus session and wrap every server, application, input, and capture command in a Bubblewrap mount namespace with a per-session `/tmp` and per-session `/run/user/$UID` (`XDG_RUNTIME_DIR`), stripping inherited host display and session variables. Xvfb has both TCP and Linux abstract socket listeners disabled. It does not open a viewer, listen on a network port, or create a system service. A stopped or unhealthy session is an error: repair or restart it; never fall back to the user's display.
+Use the helper in `scripts/desktop.py`: it supports a private X11 desktop (`--backend x11`, default: Xvfb + Openbox in `dev`) and a private headless Wayland/Hyprland desktop (`--backend hyprland`: headless `mutter` in `dev` + nested `Hyprland` on the host, including Flatpak apps). Both backends create a private D-Bus session and wrap every server, application, input, and capture command in a Bubblewrap mount namespace with a per-session `/tmp` and per-session `/run/user/$UID` (`XDG_RUNTIME_DIR`), stripping inherited host display and session variables. Xvfb has both TCP and Linux abstract socket listeners disabled. It does not open a viewer, listen on a network port, or create a system service. A stopped or unhealthy session is an error: repair or restart it; never fall back to the user's display.
 
 ## Mandatory socket and runtime protection
 
@@ -48,7 +48,7 @@ From a host shell, enter `dev` for X11 sessions:
 desktop="podman exec --user kitkat dev /usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
 ```
 
-For Wayland, Hyprland, or host Flatpak GUI tests (`--backend hyprland`), run the same helper directly on the host (where `Hyprland`, `mutter`, `grim`, and `flatpak` live):
+For Wayland, Hyprland, or host Flatpak GUI tests (`--backend hyprland`), run the same helper directly on the host (where `Hyprland`, `grim`, and `flatpak` live). The helper starts the parent `mutter` in the running `dev` container itself:
 
 ```bash
 desktop="/usr/bin/python3 /var/home/kitkat/.codex/skills/isolated-gui/scripts/desktop.py"
@@ -115,7 +115,8 @@ independent layers:
   allocation lock; occupied filesystem sockets, symlinks, PID locks, and
   abstract addresses are skipped. Xvfb's abstract listener is disabled, and a
   foreign abstract listener causes subsequent operations to fail closed.
-- On `--backend hyprland`, `mutter --headless --wayland --no-x11` and nested
+- On `--backend hyprland`, `mutter --headless --wayland --no-x11` (in `dev`,
+  through the same Bubblewrap mounts, verified there separately) and nested
   `Hyprland` run inside the private `/tmp` and `/run/user/$UID` namespace with
   the private D-Bus daemon (without host service activation directories).
   `windows` queries `hyprctl clients -j`, `screenshot` uses `grim`, and `input`
@@ -144,12 +145,12 @@ Prefer ordinary close/quit UI when an application needs to save work. `stop --ap
 
 ## Dependencies and verification
 
-Required container-local tools: Python 3, `bwrap`, `Xvfb`, `openbox`, `xdpyinfo`, `xprop`, `xdotool`, ImageMagick `import`, and `dbus-daemon`. `xauth` is useful for inspecting cookies; the helper writes its own private Xauthority file. Missing executables are reported before startup.
+Required container-local tools: Python 3, `bwrap`, `Xvfb`, `openbox`, `xdpyinfo`, `xprop`, `xdotool`, ImageMagick `import`, and `dbus-daemon`. `xauth` is useful for inspecting cookies; the helper writes its own private Xauthority file. `--backend hyprland` also needs `mutter` there, and `podman`, `bwrap`, `dbus-daemon`, `Hyprland`, `hyprctl`, and `grim` on the host. Missing executables are reported before startup.
 
 Dependencies are installed in `dev`. If the container is rebuilt, install them in that container, never layer them onto the immutable host just for GUI testing:
 
 ```bash
-podman exec --user root dev /usr/bin/dnf install -y bubblewrap xorg-x11-server-Xvfb xorg-x11-xauth xdpyinfo xprop xdotool openbox ImageMagick dbus-daemon
+podman exec --user root dev /usr/bin/dnf install -y bubblewrap xorg-x11-server-Xvfb xorg-x11-xauth xdpyinfo xprop xdotool openbox mutter ImageMagick dbus-daemon
 ```
 
 Verified on this machine: separate concurrent displays; private X11 authentication and D-Bus; GTK window screenshots; real typing and mouse click with visible result; Brevlada's GTK/WebKit viewer diagnostics; timeout and orphan-process cleanup; rejection of foreign application PIDs and backend overrides. Recheck the relevant visible behavior for each task. A working helper is not proof that an application test passed.
