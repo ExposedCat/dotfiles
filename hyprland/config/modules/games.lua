@@ -1,8 +1,9 @@
--- Games open fullscreen on a workspace of their own, at the nearer end of the
--- monitor's workspace list (the right end on a tie).
+-- Games open fullscreen on a workspace of their own on the main monitor, at the
+-- nearer end of its workspace list (the right end on a tie).
 -- Rules tag game windows while they map, so placement happens before the
 -- first frame and before Proton/SDL settles its window size. Later windows of a
 -- running game (launcher -> game, splash -> main window) join its workspace.
+local monitors = require("modules.monitors")
 local workspaces = require("modules.workspaces")
 local tag = "game"
 
@@ -91,9 +92,12 @@ hl.config({
 })
 
 -- Games often set fixed X11 size hints, which would make Hyprland float them.
+-- The monitor rule focuses the main monitor before the relative workspace
+-- selectors below are resolved.
 hl.window_rule({
     name = "game-workspace",
     match = { tag = tag },
+    monitor = monitors.main,
     tile = true,
     fullscreen = true,
     render_unfocused = true,
@@ -113,8 +117,12 @@ for side, selector in pairs({ left = leftEmpty, right = rightEmpty }) do
     })
 end
 
+local function gameMonitor()
+    return hl.get_monitor(monitors.main) or hl.get_active_monitor()
+end
+
 local function updateNearestEmpty()
-    local monitor = hl.get_active_monitor()
+    local monitor = gameMonitor()
     if not monitor or not monitor.active_workspace then return end
     local list = workspaces.list(monitor)
     for index, workspace in ipairs(list) do
@@ -211,6 +219,9 @@ hl.on("window.open", function(window)
             hl.dispatch(hl.dsp.window.float({ window = window, action = "unset" }))
         end
         local id = placed[window.class] and placed[window.class].workspace or nearestEmpty
+        if not placed[window.class] then
+            hl.dispatch(hl.dsp.window.move({ window = window, monitor = gameMonitor() }))
+        end
         if window.workspace and window.workspace.id ~= id
             and not (id == nearestEmpty and window.workspace.windows <= 1) then
             hl.dispatch(hl.dsp.window.move({ window = window, workspace = id }))

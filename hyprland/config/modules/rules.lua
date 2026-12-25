@@ -1,4 +1,6 @@
 -- Application windows and shell layers.
+local monitors = require("modules.monitors")
+
 -- BEGIN dotfiles-portals
 hl.window_rule({
     name = "desktop-portal-dialogs",
@@ -59,7 +61,7 @@ hl.window_rule({
         title = "^notificationtoasts_[0-9]+_desktop$",
     },
     float = true,
-    monitor = "desc:HP Inc. OMEN 27i IPS 6CM1290P75 silent",
+    monitor = monitors.main .. " silent",
     move = { "monitor_w - window_w - 12", "monitor_h - window_h - 12" },
     pin = true,
     no_initial_focus = true,
@@ -79,7 +81,7 @@ hl.window_rule({
         float = true,
     },
     float = true,
-    monitor = "desc:HP Inc. OMEN 27i IPS 6CM1290P75 silent",
+    monitor = monitors.main .. " silent",
     move = { "monitor_w - window_w - 12", "monitor_h - window_h - 12" },
     pin = true,
     no_initial_focus = true,
