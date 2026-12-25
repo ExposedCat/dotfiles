@@ -52,6 +52,34 @@ for app in com.chipichapa.Dokument com.chipichapa.sele; do
 done
 "${host[@]}" xdg-mime default com.chipichapa.Dokument.desktop application/pdf
 
+# Install Fullcor (independent Bazecor fork) from its GitHub Pages Flatpak repository.
+fullcor_repo=https://chipi-chapa-corp.github.io/Fullcor/flatpak/fullcor.flatpakrepo
+"${host[@]}" flatpak --user remote-add --if-not-exists flathub "$flathub"
+"${host[@]}" flatpak --user remote-add --if-not-exists fullcor "$fullcor_repo"
+if "${host[@]}" flatpak --user info com.chipichapa.Fullcor >/dev/null 2>&1; then
+    "${host[@]}" flatpak --user update --noninteractive com.chipichapa.Fullcor
+else
+    "${host[@]}" flatpak --user install --noninteractive fullcor com.chipichapa.Fullcor
+fi
+fullcor_profile=$HOME/.var/app/com.chipichapa.Fullcor/config/Fullcor
+for legacy_profile in "$HOME/.var/app/com.dygma.bazecor/config/Bazecor" "$config/Bazecor"; do
+    if [[ -d $legacy_profile && ! -e $fullcor_profile ]]; then
+        mkdir -p "${fullcor_profile%/*}"
+        (
+            migration=$(mktemp -d "${fullcor_profile%/*}/.migrate-XXXXXX")
+            trap 'rm -rf -- "$migration"' EXIT
+            tar -C "$legacy_profile" --exclude='Singleton*' --exclude=Cache \
+                --exclude='Code Cache' --exclude=GPUCache --exclude='Dawn*Cache' \
+                --exclude=Crashpad --exclude=logs -cf - . | tar -C "$migration" -xf -
+            mv -nT -- "$migration" "$fullcor_profile"
+        )
+        break
+    fi
+done
+if "${host[@]}" flatpak --user info com.dygma.bazecor >/dev/null 2>&1; then
+    "${host[@]}" flatpak --user uninstall --noninteractive com.dygma.bazecor
+fi
+
 # Locally built apps
 (
     state=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apps
@@ -82,68 +110,17 @@ done
     build_in_dev() (
         local directory=$1
         shift
+        local runner='
+            export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+            exec "$@"
+        '
         if (( ${#host[@]} )); then
             cd "$directory"
-            "$@"
+            bash -lc "$runner" _ "$@"
         else
-            podman exec --user "$UID" --workdir "$directory" "${DOTFILES_BUILD_CONTAINER:-dev}" "$@"
+            podman exec --user "$UID" --workdir "$directory" "${DOTFILES_BUILD_CONTAINER:-dev}" \
+                bash -lc "$runner" _ "$@"
         fi
-    )
-
-    # Bazecor fork. Build with Electron Forge and install on the host.
-    install_bazecor() (
-        local revision=f8441c85f7a33cb6c156c19bb0ef2c00b0882b2b id=com.dygma.bazecor
-        local directory=$state/bazecor
-        local bundle=$directory/bazecor-$revision.flatpak location stage
-        mkdir -p "$directory"
-        if [[ ! -s $bundle ]]; then
-            checkout_app "$directory/source" https://github.com/Chipi-Chapa-Corp/Bazecor.git "$revision"
-            "${host[@]}" flatpak --user remote-add --if-not-exists flathub "$flathub"
-            stage=$(mktemp -d "$directory/.build-XXXXXX")
-            trap 'rm -rf -- "$stage"' EXIT
-            git clone --quiet --shared "$directory/source" "$stage/source"
-            mkdir "$stage/tmp"
-            build_in_dev "$stage/source" corepack yarn install --frozen-lockfile
-            build_in_dev "$stage/source" /usr/local/libexec/dev-container/flatpak-build env \
-                "TMPDIR=$stage/tmp" "DOTFILES_FLATPAK_RUNTIME_REPO=$flathub" \
-                DEBUG=@malept/flatpak-bundler corepack yarn make-flatpak
-            shopt -s globstar nullglob
-            local bundles=("$stage/source/out/make/"**/*.flatpak)
-            if (( ${#bundles[@]} != 1 )); then
-                printf 'Expected one Bazecor Flatpak bundle, found %s\n' "${#bundles[@]}" >&2
-                return 1
-            fi
-            mv -- "${bundles[0]}" "$bundle"
-        fi
-        "${host[@]}" flatpak --user install --noninteractive --or-update --bundle "$bundle"
-        location=$("${host[@]}" flatpak --user info --show-location "$id//stable")
-        if [[ ! -f $location/export/share/applications/$id.desktop ]]; then
-            printf 'Bazecor did not export its application-menu entry\n' >&2
-            return 1
-        fi
-
-        # Migrate AppImage data before archiving the retired launcher.
-        local profile=$HOME/.var/app/$id/config/Bazecor legacy backup=
-        if [[ -d $config/Bazecor && ! -e $profile ]]; then
-            mkdir -p "${profile%/*}"
-            (
-                migration=$(mktemp -d "${profile%/*}/.migrate-XXXXXX")
-                trap 'rm -rf -- "$migration"' EXIT
-                tar -C "$config/Bazecor" --exclude='Singleton*' --exclude=Cache \
-                    --exclude='Code Cache' --exclude=GPUCache --exclude='Dawn*Cache' \
-                    --exclude=Crashpad --exclude=logs -cf - . | tar -C "$migration" -xf -
-                mv -nT -- "$migration" "$profile"
-            )
-        fi
-        for legacy in "$applications/bazecor.desktop" "$HOME/AppImages/bazecor.appimage" \
-            "$HOME/.local/libexec/dotfiles-bazecor.py" "$HOME/.local/share/icons/hicolor/512x512/apps/bazecor.png" \
-            "$cache/dotfiles/bazecor"; do
-            [[ -e $legacy ]] || continue
-            if [[ -z $backup ]]; then
-                backup=$(mktemp -d "$directory/appimage-$(date -u +%Y%m%dT%H%M%S)-XXXXXX")
-            fi
-            mv -- "$legacy" "$backup/"
-        done
     )
 
     # OpenLogi fork. Install the upstream agent unit for the local binaries.
@@ -251,7 +228,6 @@ done
         printf 'wl-screenrec staged. Reboot to activate the RPM.\n'
     )
 
-    install_bazecor
     install_openlogi
     install_wl_screenrec
 )

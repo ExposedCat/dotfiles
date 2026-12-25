@@ -6,7 +6,7 @@ installs the three packages below. Source checkouts live under
 
 | App | Source and installation |
 | --- | --- |
-| Bazecor | `Chipi-Chapa-Corp/Bazecor`, keys-configuration-qol branch. Build a user Flatpak bundle with the fork's Electron Forge recipe. See [Bazecor Flatpak](#bazecor-flatpak) for device access and profile migration. |
+| Fullcor | `Chipi-Chapa-Corp/Fullcor`, independent fork of Bazecor. Installed as `com.chipichapa.Fullcor` from its GitHub Pages Flatpak repository (`https://chipi-chapa-corp.github.io/Fullcor/flatpak/fullcor.flatpakrepo`). See [Fullcor Flatpak](#fullcor-flatpak) for device access and profile migration. |
 | OpenLogi | `Chipi-Chapa-Corp/OpenLogi`, branch `feat/gesture-repeat-with-sensitivity`: upstream PRs #2022 and #1245 adopted, plus configurable repeat distance submitted upstream as [#2551](https://github.com/AprilNEA/OpenLogi/pull/2551). Build CLI, desktop and agent together with Rust 1.99.0. Install a versioned directory and use the upstream systemd user unit with the local executable path and graphical session lifecycle. |
 | wl-screenrec | Upstream v0.3.1. Build an RPM in the pinned Fedora 45 container against FFmpeg 9. Install through rpm-ostree if that package version is not already installed; a staged RPM takes effect at the next normal reboot. |
 
@@ -51,21 +51,18 @@ own, while the helper controls the player the shell shows:
 
 Restart `openlogi-agent.service` after editing the file by hand.
 
-## Bazecor Flatpak
+## Fullcor Flatpak
 
-The installer caches the bundle by source commit under
-`${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apps/bazecor/`.
-The bundle points to Flathub for its runtime.
+Fullcor is installed from the GitHub Pages Flatpak repository at
+`https://chipi-chapa-corp.github.io/Fullcor/flatpak/fullcor.flatpakrepo`
+with Flathub as its runtime source.
 
-Bazecor checks for `/etc/udev/rules.d/60-dygma.rules` on startup and prompts
-if it needs to install the rule. If the Flatpak cannot install it, Bazecor
+Fullcor checks for `/etc/udev/rules.d/60-dygma.rules` on startup and prompts
+if it needs to install the rule. If the Flatpak cannot install it, Fullcor
 shows the command to run on the host. The Flatpak uses the host rule to
 access the keyboard and can read and write backups in `~/Dygma`.
 
-On first install, the installer copies the existing Bazecor profile into
-`~/.var/app/com.dygma.bazecor/config/Bazecor`. It archives the AppImage,
-old menu entry and icon, Python wrapper, and extraction cache in an
-`appimage-*/` directory alongside the cached bundle.
-
-The original Wayland startup issue is tracked in
-[Dygmalab/Bazecor#1064](https://github.com/Dygmalab/Bazecor/issues/1064).
+On first install, the loader copies any existing Bazecor profile
+(`~/.var/app/com.dygma.bazecor/config/Bazecor` or `~/.config/Bazecor`) into
+`~/.var/app/com.chipichapa.Fullcor/config/Fullcor` and removes the legacy
+`com.dygma.bazecor` Flatpak.

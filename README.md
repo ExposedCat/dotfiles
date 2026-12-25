@@ -82,7 +82,7 @@ service setup.
 
 | Path | Purpose |
 | --- | --- |
-| [Desktop apps](apps/README.md) | Pinned Bazecor, OpenLogi, and `wl-screenrec` builds. The loader also installs Dokument and Sele from FlatPark and sets Dokument as the PDF viewer. |
+| [Desktop apps](apps/README.md) | Fullcor Flatpak (from its GitHub Flatpak repo), plus pinned OpenLogi and `wl-screenrec` builds. The loader also installs Dokument and Sele from FlatPark and sets Dokument as the PDF viewer. |
 | [Ptyxis](ptyxis/manage) | Ptyxis preferences, Fish in the `dev` container, font fallback, and the default terminal for applications that use XDG terminal selection. |
 | [Sleep](services/sleep/manage) | Deep sleep, wake diagnostics, and Logi Bolt wake rules. |
 | [Responsiveness](services/responsiveness/manage) | OS/session RAM protection (`uresourced`), compositor/shell CPU & I/O priority, container throttling, `io.cost`, and VM writeback tuning. |
