@@ -69,8 +69,8 @@ PanelWindow {
     property bool suppressHover: false
     property string shownPanel: ""
     property bool panelCentered: false
-    readonly property var paneNames: ["launcher", "portal", "credentials", "authentication", "notifications", "calendar", "bluetooth", "vpn", "camera", "power", "media", "mixer", "system", "weather"]
-    readonly property bool paneHasSearch: ["launcher", "portal", "credentials", "authentication", "weather"].includes(shell.panel)
+    readonly property var paneNames: ["launcher", "portal", "credentials", "authentication", "dialog", "notifications", "calendar", "bluetooth", "vpn", "camera", "power", "media", "mixer", "system", "weather"]
+    readonly property bool paneHasSearch: ["launcher", "weather"].includes(shell.panel) || shell.promptOpen
     property var retained: ({})
     readonly property bool workspaceFeedbackVisible: !expanded && !hiddenPanelVisible && !pillConcealed
         && shell.osd.visible && shell.osd.kind === "workspace"
@@ -91,7 +91,7 @@ PanelWindow {
         const next = Object.assign({}, retained); next[name] = true; retained = next;
     }
     function componentFor(name) {
-        return ({launcher: launcherComponent, portal: portalComponent, credentials: credentialComponent, authentication: authenticationComponent, notifications: notificationsComponent, calendar: calendarComponent, bluetooth: bluetoothComponent, vpn: vpnComponent, camera: cameraComponent, power: powerComponent, media: mediaComponent, mixer: mixerComponent, system: statsComponent, weather: weatherComponent})[name];
+        return ({launcher: launcherComponent, portal: portalComponent, credentials: credentialComponent, authentication: authenticationComponent, dialog: dialogComponent, notifications: notificationsComponent, calendar: calendarComponent, bluetooth: bluetoothComponent, vpn: vpnComponent, camera: cameraComponent, power: powerComponent, media: mediaComponent, mixer: mixerComponent, system: statsComponent, weather: weatherComponent})[name];
     }
     function mixColor(a, b, t) {
         return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
@@ -119,7 +119,7 @@ PanelWindow {
     property bool dragPressed: false
     property var focusGrab: null
     readonly property bool pinnedLauncher: (shell.panel === "launcher" || (hiddenPanelVisible && shownPanel === "launcher")) && launcherDragged
-    readonly property bool wantsFocusGrab: !!shell.panel && shell.panel !== "authentication" && !hidden && !shell.captureActive && (!pinnedLauncher || dragPressed) && !centerFocus.editing
+    readonly property bool wantsFocusGrab: !!shell.panel && (!shell.promptOpen || shell.promptClaimsKeyboard) && !hidden && !shell.captureActive && (!pinnedLauncher || dragPressed) && !centerFocus.editing
     readonly property bool nativeActive: !!bar.contentItem.Window.window && bar.contentItem.Window.window.active
     function beginLauncherDrag(x, y) {
         if (shell.panel !== "launcher") return;
@@ -140,8 +140,8 @@ PanelWindow {
         hoverExpanded = false;
     }
     function lostFocus() {
-        // Polkit owns exclusive keyboard focus; its handoff must not dismiss it.
-        if (shell.panel === "authentication") return;
+        // A click elsewhere returns the keyboard but leaves the prompt open.
+        if (shell.promptOpen) { shell.promptClaimsKeyboard = false; return; }
         if (shell.panel && !pinnedLauncher && !dragPressed && !hidden && !shell.captureActive) {
             suppressHoverBriefly();
             dismiss();
@@ -165,7 +165,10 @@ PanelWindow {
     Timer { id: armFocus; interval: 0; onTriggered: { if (bar.focusGrab && bar.wantsFocusGrab) bar.focusGrab.active = true; } }
     Timer { id: focusLoss; interval: 50; onTriggered: { if (!bar.nativeActive && !trayMenu.visible) bar.lostFocus(); } }
     Timer { id: hoverRelease; interval: 300; onTriggered: bar.suppressHover = false }
-    onNativeActiveChanged: { if (!nativeActive && shell.panel && !shell.captureActive) focusLoss.restart(); }
+    onNativeActiveChanged: {
+        if (nativeActive && shell.promptOpen) shell.promptClaimsKeyboard = true;
+        if (!nativeActive && shell.panel && !shell.captureActive) focusLoss.restart();
+    }
     onMediaHeightChanged: { if (shell.panel === "media") selectPanel("media"); }
     onCalendarWidthChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
     onCalendarHeightChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
@@ -255,7 +258,7 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.namespace: "dotfiles-bar"
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: hidden || shell.captureActive ? WlrKeyboardFocus.None : shell.panel === "authentication" ? WlrKeyboardFocus.Exclusive : ["launcher", "portal", "credentials", "media", "mixer", "system", "power", "bluetooth", "vpn", "camera", "calendar", "weather"].includes(shell.panel) ? WlrKeyboardFocus.OnDemand : shell.panel === "notifications" ? centerFocus.keyboardMode : fullscreen && shell.superHeld && shell.focusedScreen === screen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: hidden || shell.captureActive ? WlrKeyboardFocus.None : shell.promptOpen || ["launcher", "media", "mixer", "system", "power", "bluetooth", "vpn", "camera", "calendar", "weather"].includes(shell.panel) ? WlrKeyboardFocus.OnDemand : shell.panel === "notifications" ? centerFocus.keyboardMode : fullscreen && shell.superHeld && shell.focusedScreen === screen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     Region { id: pillInput; item: pill }
     // A fast pointer can reach the controls before the painted pill does.
     // Keep that destination interactive throughout hover expansion.
@@ -268,11 +271,11 @@ PanelWindow {
     Region { id: outsideInput; item: bar.contentItem }
     // Keep the native input region and focus grab intact until release. A fast
     // pointer can get ahead of the painted surface between rendering frames.
-    mask: Region { regions: bar.hidden || bar.shell.pillHidden ? [] : bar.shell.panel && (!bar.pinnedLauncher || bar.dragPressed) ? [outsideInput] : bar.popupOpen ? [pillInput, expansionInput] : [pillInput] }
+    mask: Region { regions: bar.hidden || bar.shell.pillHidden ? [] : bar.shell.panel && !bar.shell.promptOpen && (!bar.pinnedLauncher || bar.dragPressed) ? [outsideInput] : bar.popupOpen ? [pillInput, expansionInput] : [pillInput] }
     ReplyFocus { id: centerFocus; available: bar.shell.panel === "notifications" && !bar.hidden && !bar.shell.captureActive; store: bar.shell.notifications; surface: "center"; targetWindow: bar }
     MouseArea {
         anchors.fill: parent
-        enabled: bar.shell.panel.length > 0 && !bar.pinnedLauncher && !bar.dragPressed
+        enabled: bar.shell.panel.length > 0 && !bar.shell.promptOpen && !bar.pinnedLauncher && !bar.dragPressed
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         onPressed: bar.dismiss()
         onWheel: event => event.accepted = false
@@ -281,13 +284,10 @@ PanelWindow {
     function handleEscape() {
         if (shell.panel === "mixer" && activePane?.closeDevicePicker?.()) return;
         if (shell.panel === "camera" && activePane?.handleEscape?.()) return;
-        if (shell.panel === "credentials" && shell.credentials.active) shell.credentials.finish({response: 1});
+        if (shell.promptOpen) shell.prompts[shell.panel].cancel();
         else dismiss();
     }
     function openPanel(name) { trayMenu.visible = false; shell.toggle(name); }
-    property var portalPane: null
-    property var credentialPane: null
-    property var authenticationPane: null
     function finishPanelClose() {
         if (!shell.panel && !hiddenPanelVisible && pill.height === targetHeight) {
             shownPanel = "";
@@ -297,25 +297,16 @@ PanelWindow {
     function selectPanel(name) {
         // Retain this geometry until the closing fade has finished. The popup's
         // layout must not be resized to the compact pill while still visible.
-        const portalWidth = portalPane?.desiredWidth || (shell.portal.data.kind === "share" ? 680 : shell.portal.data.kind === "access" ? 440 : 560);
-        const maxHeight = name === "bluetooth" && panelCentered ? height - bluetoothY - 12 : height - 24;
-        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : name === "vpn" ? 460 : name === "camera" ? (shell.camera.previewExpanded ? Math.min(width - 48, 1040) : shell.camera.waytuberActive ? 820 : 580) : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
-        paneHeight = Math.min(maxHeight, name === "authentication" ? (authenticationPane?.desiredHeight || 260) : name === "credentials" ? (credentialPane?.desiredHeight || 340) : name === "portal" ? (portalPane?.desiredHeight || 428) : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "camera" ? cameraHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
         retain(name); shownPanel = name;
+        const prompt = name in shell.prompts;
+        const maxHeight = name === "bluetooth" && panelCentered ? height - bluetoothY - 12 : height - 24;
+        paneWidth = Math.min(width - 24, prompt ? activePane.desiredWidth : name === "vpn" ? 460 : name === "camera" ? (shell.camera.previewExpanded ? Math.min(width - 48, 1040) : shell.camera.waytuberActive ? 820 : 580) : name === "bluetooth" ? 520 : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
+        paneHeight = Math.min(maxHeight, prompt ? activePane.desiredHeight : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "camera" ? cameraHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
     }
     Connections {
-        target: bar.portalPane
-        function onDesiredWidthChanged() { if (bar.shell.panel === "portal") bar.selectPanel("portal"); }
-        function onDesiredHeightChanged() { if (bar.shell.panel === "portal") bar.selectPanel("portal"); }
-    }
-    Connections {
-        target: bar.credentialPane
-        function onDesiredWidthChanged() { if (bar.shell.panel === "credentials") bar.selectPanel("credentials"); }
-        function onDesiredHeightChanged() { if (bar.shell.panel === "credentials") bar.selectPanel("credentials"); }
-    }
-    Connections {
-        target: bar.authenticationPane
-        function onDesiredHeightChanged() { if (bar.shell.panel === "authentication") bar.selectPanel("authentication"); }
+        target: bar.shell.promptOpen ? bar.activePane : null
+        function onDesiredWidthChanged() { bar.selectPanel(bar.shell.panel); }
+        function onDesiredHeightChanged() { bar.selectPanel(bar.shell.panel); }
     }
     Connections {
         target: bar.shell.camera
@@ -346,7 +337,8 @@ PanelWindow {
                     bar.bluetoothTop = bar.centeredY(bar.popupHeight);
                 bar.selectPanel(bar.shell.panel);
                 trayMenu.visible = false;
-                if (bar.paneHasSearch) { if (panelLoader.item) panelLoader.item.activate(); focusDelay.restart(); }
+                // A prompt resets itself for a new request and keeps its input while covered.
+                if (bar.paneHasSearch) { if (panelLoader.item && !(bar.shell.panel in bar.shell.prompts)) panelLoader.item.activate(); focusDelay.restart(); }
             } else {
                 unload.restart();
                 if (bar.launcherDragged) bar.suppressHoverBriefly();
@@ -381,7 +373,7 @@ PanelWindow {
         objectName: "floatingPill"
         readonly property string gradientKey: bar.shownPanel === "portal" ? bar.shell.portal.data.kind || "apps" : bar.shownPanel
         readonly property var panelGradient: colors.popupGradients[gradientKey] || null
-        readonly property real frameRadius: ["portal", "notifications", "credentials", "authentication"].includes(bar.shownPanel)
+        readonly property real frameRadius: bar.shownPanel === "notifications" || bar.shownPanel in bar.shell.prompts
             ? 32 : bar.overviewRadius
         width: Math.round(bar.animatedGeometry.width / 2) * 2
         height: Math.round(bar.animatedGeometry.height)
@@ -723,13 +715,13 @@ PanelWindow {
                 id: panelLoader
                 readonly property real inset: ["mixer", "power", "camera"].includes(bar.shownPanel) ? bar.overviewInset
                     : bar.shownPanel === "calendar" ? bar.calendarInset
-                    : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 12 : 24
+                    : bar.shownPanel === "launcher" || bar.shownPanel in bar.shell.prompts ? 12 : 24
                 readonly property real bottomInset: ["notifications", "calendar"].includes(bar.shownPanel) ? y : inset
                 // Give these scroll views the full height. Their own margins
                 // add the inset at the end of the scroll range.
                 readonly property bool scrollsToBottom: ["launcher", "notifications", "calendar", "bluetooth", "vpn", "camera", "weather", "media", "mixer"].includes(bar.shownPanel)
                 x: bar.launcherDragged ? inset : Math.round((bar.width - bar.paneWidth) / 2) - pill.x + inset
-                y: ["mixer", "calendar", "power", "camera"].includes(bar.shownPanel) ? inset : ["launcher", "portal", "credentials", "authentication"].includes(bar.shownPanel) ? 8 : 16
+                y: ["mixer", "calendar", "power", "camera"].includes(bar.shownPanel) ? inset : bar.shownPanel === "launcher" || bar.shownPanel in bar.shell.prompts ? 8 : 16
                 width: bar.paneWidth - inset * 2
                 height: bar.paneHeight - y - (scrollsToBottom ? 0 : bottomInset)
                 readonly property var item: bar.shownPanel ? paneSlots.itemAt(bar.paneNames.indexOf(bar.shownPanel))?.item || null : null
@@ -755,7 +747,7 @@ PanelWindow {
                             NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
                         }
                         sourceComponent: bar.componentFor(modelData)
-                        onLoaded: { if (modelData === "portal") bar.portalPane = item; if (modelData === "credentials") bar.credentialPane = item; if (modelData === "authentication") bar.authenticationPane = item; if (modelData === bar.shell.panel && bar.paneHasSearch) { item.activate(); if (["portal", "credentials", "authentication"].includes(modelData)) Qt.callLater(() => bar.selectPanel(modelData)); } }
+                        onLoaded: { if (modelData === bar.shell.panel && bar.paneHasSearch) { item.activate(); if (modelData in bar.shell.prompts) Qt.callLater(() => bar.selectPanel(modelData)); } }
                     }
                 }
             }
@@ -800,6 +792,7 @@ PanelWindow {
         }
     }
     Component { id: authenticationComponent; AuthenticationPane { shell: bar.shell; theme: colors } }
+    Component { id: dialogComponent; DialogPane { shell: bar.shell; theme: colors } }
     Component { id: credentialComponent; CredentialPane { shell: bar.shell; theme: colors } }
     Component { id: portalComponent; PortalPane { shell: bar.shell; theme: colors } }
     Component {

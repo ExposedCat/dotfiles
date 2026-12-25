@@ -11,7 +11,10 @@ use std::{
 const GENERATED: &[&str] = &["xdph.conf"];
 // Multicall entry points select their command from the link name.
 const SHARE_PICKER: &str = "portals/share-picker";
-const SHARE_PICKER_TARGET: &str = "../bin/dotfiles-desktop";
+const ENTRY_POINTS: &[(&str, &str)] = &[
+    (SHARE_PICKER, "../bin/dotfiles-desktop"),
+    ("bin/hyprland-dialog", "dotfiles-desktop"),
+];
 const KEEP_BACKUPS: usize = 10;
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir_all(target)?;
@@ -193,8 +196,10 @@ fn differences(source: &Path, binary: &Path) -> Result<Vec<String>> {
     {
         diff.push("bin/dotfiles-desktop".into());
     }
-    if fs::read_link(root().join(SHARE_PICKER)).ok() != Some(PathBuf::from(SHARE_PICKER_TARGET)) {
-        diff.push(SHARE_PICKER.into());
+    for (link, target) in ENTRY_POINTS {
+        if !link_current(&root().join(link), Path::new(target)) {
+            diff.push((*link).into());
+        }
     }
     if root().is_dir() {
         let expected: std::collections::HashSet<PathBuf> = files(source)?
@@ -207,7 +212,9 @@ fn differences(source: &Path, binary: &Path) -> Result<Vec<String>> {
             let relative = p.strip_prefix(root())?;
             if !expected.contains(relative)
                 && !GENERATED.iter().any(|g| relative == Path::new(g))
-                && relative != Path::new(SHARE_PICKER)
+                && !ENTRY_POINTS
+                    .iter()
+                    .any(|(link, _)| relative == Path::new(link))
                 && relative != Path::new("bin/dotfiles-desktop")
             {
                 diff.push(format!("stale {}", relative.display()));
@@ -256,9 +263,11 @@ fn hyprland(repo: &Path, args: &[String]) -> Result<()> {
             fs::create_dir_all(bin.parent().unwrap())?;
             fs::copy(&binary, &bin)?;
             fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))?;
-            let picker = stage.join(SHARE_PICKER);
-            fs::create_dir_all(picker.parent().unwrap())?;
-            symlink(SHARE_PICKER_TARGET, picker)?;
+            for (link, target) in ENTRY_POINTS {
+                let link = stage.join(link);
+                fs::create_dir_all(link.parent().unwrap())?;
+                symlink(target, link)?;
+            }
             verify_hypr(&stage)?;
             snapshot(&backups, "install")?;
             apply(Some(&stage))?;

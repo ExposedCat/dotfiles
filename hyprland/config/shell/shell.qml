@@ -48,6 +48,26 @@ ShellRoot {
     property alias portal: portalController
     property alias authentication: authenticationController
     property alias credentials: credentialController
+    property alias dialogs: dialogController
+    // A prompt stays open until it is answered or cancelled, in this order of
+    // importance. Another panel only covers it; it then returns without
+    // taking the keyboard from the application in use.
+    readonly property var prompts: ({authentication: authenticationController, credentials: credentialController, portal: portalController, dialog: dialogController})
+    readonly property string pendingPrompt: Object.keys(prompts).find(name => prompts[name].pending) || ""
+    readonly property bool promptOpen: panel in prompts
+    property bool promptClaimsKeyboard: false
+    onPendingPromptChanged: {
+        if (pendingPrompt) {
+            superHeld = false;
+            promptClaimsKeyboard = true;
+            panel = pendingPrompt;
+        } else if (panel in prompts) panel = panel === "credentials" ? credentialController.returnPanel : "";
+    }
+    onPanelChanged: {
+        if (panel || !pendingPrompt) return;
+        promptClaimsKeyboard = false;
+        panel = pendingPrompt;
+    }
     // HP OMEN is the main display. Fall back gracefully if it is disconnected.
     readonly property string mainOutput: fixture ? (fixtureData.mainOutput || "X11-1") : "DP-3"
     readonly property var mainScreen: Quickshell.screens.find(s => s.name === mainOutput) || Quickshell.screens[0]
@@ -173,6 +193,7 @@ ShellRoot {
     Appearance { id: systemAppearance; shell: root }
     PortalController { id: portalController; shell: root }
     CredentialController { id: credentialController; shell: root }
+    DialogController { id: dialogController }
     Notifications {
         id: notifications
         singlePopup: false

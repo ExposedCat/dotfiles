@@ -130,6 +130,17 @@ class Preview:
                 if self.cancelled.is_set():
                     time.sleep(.35)
 
+    def unresponsive(self):
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+        self.process = subprocess.Popen(
+            [config / 'hypr/bin/hyprland-dialog', '--title', 'Application Not Responding',
+             '--text', 'An application Prompt Gallery - org.gnome.Nautilus is not responding.\nWhat do you want to do with it?',
+             '--buttons', 'Terminate;Wait'],
+            stdout=subprocess.PIPE, text=True,
+        )
+        answer, _ = self.process.communicate()
+        return 'Answered: ' + answer.strip() if answer else 'Dismissed'
+
     def authenticate(self):
         if os.environ.get('ISOLATED_GUI_SESSION'):
             return 'Real authentication is disabled on the isolated test desktop'
@@ -206,6 +217,7 @@ def main():
                 ('Portals', [
                     ('apps', 'Open with', 'Application chooser in the pill'),
                     ('access', 'Permission request', 'Allow / deny and remembered choices'),
+                    ('unresponsive', 'Frozen application', 'Terminate or wait; nothing is terminated'),
                     ('share', 'Screen sharing', 'Sample monitors, windows, workspaces, and regions'),
                     ('open-file', 'Open file', 'The real desktop file chooser'),
                     ('save-file', 'Save file', 'The real save chooser; no file is written')]),
@@ -285,6 +297,8 @@ def main():
                         try:
                             if key == 'auth':
                                 message = request.authenticate()
+                            elif key == 'unresponsive':
+                                message = request.unresponsive()
                             elif key in ('apps', 'access', 'share'):
                                 message = request.portal(key)
                             elif key.startswith('panel:'):

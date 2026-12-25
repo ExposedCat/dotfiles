@@ -10,6 +10,7 @@ Scope {
     readonly property bool testing: shell.fixture && !!shell.fixtureData.auth
     property bool cancelling: false
     readonly property bool active: !cancelling && (testing || !!(flow && !flow.isCompleted))
+    readonly property bool pending: active
     // Keep the last public prompt while the pill animates closed.
     property string message: ""
     property string inputPrompt: ""
@@ -39,11 +40,7 @@ Scope {
     function sync() {
         cleared();
         updatePrompt();
-        if (active) {
-            shell.superHeld = false;
-            shell.panel = "authentication";
-            focusRequested();
-        } else if (shell.panel === "authentication") shell.panel = "";
+        if (active) focusRequested();
     }
     onFlowChanged: { cancelling = false; sync(); }
     onTestingChanged: { cancelling = false; sync(); }
@@ -55,9 +52,5 @@ Scope {
         function onIsResponseRequiredChanged() { root.cleared(); root.updatePrompt(); if (root.flow && root.flow.isResponseRequired) root.focusRequested(); }
         function onSelectedIdentityChanged() { root.cleared(); root.focusRequested(); }
         function onInputPromptChanged() { root.updatePrompt(); }
-    }
-    Connections {
-        target: root.shell
-        function onPanelChanged() { if (root.active && root.shell.panel !== "authentication") root.cancel(); }
     }
 }

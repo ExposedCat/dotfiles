@@ -8,6 +8,7 @@ mod caret;
 mod clipboard;
 mod dates;
 mod desktop;
+mod dialog;
 mod icons;
 mod launcher;
 mod maintenance;
@@ -53,6 +54,7 @@ fn dispatch() -> Result<()> {
             return portals::main(&command);
         }
         Some("brevlada-email") => return portals::email(&args),
+        Some("hyprland-dialog") => return dialog::main(&args),
         _ => {}
     }
     let (kind, args) = args.split_first().ok_or_else(|| {

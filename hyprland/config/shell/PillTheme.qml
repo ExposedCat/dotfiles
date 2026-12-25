@@ -62,7 +62,7 @@ ShellTheme {
         mixer: [], weather: [], calendar: [], vpn: [], camera: [],
         media: [], power: [], bluetooth: [], system: [], notifications: [],
         launcher: [], clipboard: [], tray: [], share: [], apps: [],
-        access: [], credentials: [], authentication: []
+        access: [], credentials: [], authentication: [], dialog: []
     })
 
     readonly property color overviewInk: "#f4f0ef"

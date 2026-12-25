@@ -12,6 +12,7 @@ Scope {
     property bool submitting: false
     property var response: ({response: 1})
     readonly property bool active: !!directory
+    readonly property bool pending: presented && !submitting
     readonly property string helper: shell.helper
 
     function reset() {
@@ -27,8 +28,6 @@ Scope {
                     || (request.kind === "apps" && !Array.isArray(request.apps))) throw Error("Invalid portal request");
             data = request;
             if (!presented) {
-                shell.superHeld = false;
-                shell.panel = "portal";
                 presented = true;
                 endpoint.reply(client, {accepted: true});
             }
@@ -38,15 +37,12 @@ Scope {
             reset();
         }
     }
-    function finish(code, identity) {
-        finishResponse(code === 0 ? {response: 0, choice: identity} : {response: code});
-    }
+    function cancel() { finishResponse({response: 1}); }
     function finishResponse(result) {
         if (!active || submitting) return;
         if (result.response === 0 && data.kind === "apps" && !(data.apps || []).some(app => app.id === result.choice)) return;
         submitting = true;
         response = result;
-        if (shell.panel === "portal") shell.panel = "";
         collapse.start();
     }
     CaptureEndpoint {
@@ -73,16 +69,10 @@ Scope {
         onLoadFailed: { if (root.client) { endpoint.reply(root.client, {accepted: false}); root.reset(); } }
     }
     Connections {
-        target: root.shell
-        function onPanelChanged() { if (root.presented && root.shell.panel !== "portal") root.finish(1); }
-    }
-    Connections {
         target: root.client
         function onConnectionStateChanged() {
             if (root.client && !root.client.connected) {
                 collapse.stop();
-                root.presented = false;
-                if (root.shell.panel === "portal") root.shell.panel = "";
                 root.reset();
             }
         }

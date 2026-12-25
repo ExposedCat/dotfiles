@@ -5,7 +5,7 @@ in Quickshell, and Hyprland policy remains Lua.
 
 ```mermaid
 flowchart TD
-    Hyprland[Hyprland / Lua] -->|startup and shortcuts| Native[dotfiles-desktop]
+    Hyprland[Hyprland / Lua] -->|startup, shortcuts and dialogs| Native[dotfiles-desktop]
     Native -->|session setup| Systemd[systemd user services]
     Systemd --> Shell[Quickshell / QML + JavaScript]
     Systemd --> Capture[Persistent Quickshell capture UI]
@@ -34,9 +34,12 @@ The same executable supports these command groups:
 | `email` | Brevlada links and document forwarding |
 | `manage` | Hyprland install/check/rollback, portal routing, pinned frontend build/verification |
 
-Installed `portals/share-picker` and `~/.local/libexec/dotfiles/brevlada-email`
-are symbolic links to the installed binary. Their link name selects the
-appropriate command, so they always run the current build without a shell.
+Installed `portals/share-picker`, `bin/hyprland-dialog` and
+`~/.local/libexec/dotfiles/brevlada-email` are symbolic links to the installed
+binary. Their link name selects the appropriate command, so they always run the
+current build without a shell. `modules/startup.lua` puts `bin` first in
+Hyprland's `PATH`, so its own questions, such as a frozen application, open in
+the pill. Without a shell they open `/usr/bin/hyprland-dialog` as before.
 
 ## Interfaces and lifetimes
 
@@ -52,6 +55,9 @@ appropriate command, so they always run the current build without a shell.
 - The portal backend accepts calls from the real portal frontend only, limits
   pending requests, checks request ownership, cancels disconnected callers,
   and validates every returned application, permission choice and sharing region.
+- Portal, credential, password and Hyprland prompts stay open until answered or
+  cancelled. A click elsewhere returns the keyboard to that window; another panel
+  covers the prompt until it closes.
 - Dialog files live in private runtime directories. A missing or explicitly busy
   shell permits the standalone UI; ambiguous socket failures never open a second
   dialog. Dropping a dialog closes its socket or terminates its owned window.
@@ -108,6 +114,10 @@ python3 -B "$desktop" --session clipboard-persistence run --cwd "$repo" --timeou
   "$HOME/.cache/dotfiles-build/hyprland-native/release/dotfiles-desktop"
 python3 -B "$desktop" --session clipboard-persistence stop
 ```
+
+The prompt regression freezes a real application on a private Hyprland. Run it
+on the host with `start --backend hyprland`, then `run ... --timeout 90 --
+/usr/bin/python3 -B hyprland/native/tests/pill_prompts.py <binary>`.
 
 Installation stages the binary with the configuration and validates before
 activation. A failed reload restores the entire previous directory. The ten
