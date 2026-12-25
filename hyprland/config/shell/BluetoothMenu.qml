@@ -13,6 +13,7 @@ Item {
     property string selectedAddress: ""
     property bool powerSelected: false
     property var rowItems: ({})
+    property var deviceMap: ({})
 
     function isRawMac(text) {
         return /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test((text || "").trim());
@@ -27,23 +28,50 @@ Item {
         return !label || isRawMac(label);
     }
 
-    readonly property var deviceSnapshot: bluetooth.devices.map(device => ({
-        device: device,
-        address: device.address,
-        remembered: !!(device.paired || device.bonded || device.connected)
-    }))
-
-    readonly property var pairedItems: {
-        const out = [];
-        for (const item of deviceSnapshot) if (item.remembered) out.push(item.device);
-        out.sort((a, b) => Number(!!b.connected) - Number(!!a.connected));
-        return out;
+    function syncModel(model, keys) {
+        const wanted = {};
+        for (const key of keys) wanted[key] = true;
+        for (let i = model.count - 1; i >= 0; --i) {
+            if (!wanted[model.get(i).address]) model.remove(i);
+        }
+        for (let i = 0; i < keys.length; ++i) {
+            let at = -1;
+            for (let j = i; j < model.count; ++j) {
+                if (model.get(j).address === keys[i]) { at = j; break; }
+            }
+            if (at < 0) model.insert(i, {address: keys[i]});
+            else if (at !== i) model.move(at, i, 1);
+        }
     }
 
-    readonly property var nearbyItems: {
-        if (!bluetooth.enabled) return [];
-        return deviceSnapshot.filter(item => !item.remembered && !isUnnamed(item.device)).map(item => item.device);
+    function syncDevices() {
+        const all = bluetooth.devices || [];
+        const map = {};
+        const paired = [];
+        const nearby = [];
+        for (const device of all) {
+            if (!device || !device.address) continue;
+            map[device.address] = device;
+            const remembered = !!(device.paired || device.bonded || device.connected);
+            if (remembered) paired.push(device);
+            else if (bluetooth.enabled && !isUnnamed(device)) nearby.push(device);
+        }
+        paired.sort((a, b) => Number(!!b.connected) - Number(!!a.connected) || displayName(a).localeCompare(displayName(b)));
+        deviceMap = map;
+        syncModel(pairedModel, paired.map(d => d.address));
+        syncModel(nearbyModel, nearby.map(d => d.address));
     }
+
+    ListModel { id: pairedModel }
+    ListModel { id: nearbyModel }
+
+    Connections {
+        target: root.bluetooth
+        function onDevicesChanged() { root.syncDevices(); }
+        function onEnabledChanged() { root.syncDevices(); }
+        function onPendingChanged() { root.syncDevices(); }
+    }
+    Component.onCompleted: syncDevices()
 
     function selectDevice(address) { selectedAddress = address; powerSelected = false; }
 
@@ -81,7 +109,15 @@ Item {
         else root.forceActiveFocus();
     }
 
-    Connections { target: root.shell; function onPanelChanged() { if (root.shell.panel === "bluetooth") Qt.callLater(root.restoreFocus); } }
+    Connections {
+        target: root.shell
+        function onPanelChanged() {
+            if (root.shell.panel === "bluetooth") {
+                root.syncDevices();
+                Qt.callLater(root.restoreFocus);
+            }
+        }
+    }
 
     ColumnLayout {
         id: mainCol
@@ -119,6 +155,7 @@ Item {
                     objectName: "bluetooth-discovery"
                     visible: root.bluetooth.enabled && root.bluetooth.searching
                     running: visible
+                    tint: root.theme.primary
                     Layout.preferredWidth: 18; Layout.preferredHeight: 18
                     Accessible.name: "Discovering Bluetooth devices"
                 }
@@ -167,7 +204,7 @@ Item {
             contentHeight: deviceList.implicitHeight
             bottomMargin: emptyState.visible ? 0 : root.scrollBottomPadding
             visible: (root.shell.fixture || !!root.bluetooth.adapter)
-                && (root.pairedItems.length > 0 || root.nearbyItems.length > 0)
+                && (pairedModel.count > 0 || nearbyModel.count > 0)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             PillWheel { flickable: devicesFlick }
@@ -181,20 +218,20 @@ Item {
                 // Paired Bento Tiles
                 GridLayout {
                     Layout.fillWidth: true
-                    visible: root.pairedItems.length > 0
-                    columns: Math.max(1, Math.min(2, root.pairedItems.length))
+                    visible: pairedModel.count > 0
+                    columns: Math.max(1, Math.min(2, pairedModel.count))
                     columnSpacing: 10
                     rowSpacing: 10
 
                     Repeater {
-                        model: root.pairedItems
+                        model: pairedModel
                         BluetoothDeviceCard {
                             required property int index
-                            required property var modelData
+                            required property string address
                             shell: root.shell
                             theme: root.theme
                             menu: root
-                            device: modelData
+                            device: root.deviceMap[address] || null
                             remembered: true
                             tile: true
                         }
@@ -204,22 +241,22 @@ Item {
                 // Nearby Named Devices (Segmented List)
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: root.nearbyItems.length > 0
+                    visible: nearbyModel.count > 0
                     spacing: 3
 
                     Repeater {
-                        model: root.nearbyItems
+                        model: nearbyModel
                         BluetoothDeviceCard {
                             required property int index
-                            required property var modelData
+                            required property string address
                             shell: root.shell
                             theme: root.theme
                             menu: root
-                            device: modelData
+                            device: root.deviceMap[address] || null
                             remembered: false
                             tile: false
                             isFirst: index === 0
-                            isLast: index === root.nearbyItems.length - 1
+                            isLast: index === nearbyModel.count - 1
                         }
                     }
                 }

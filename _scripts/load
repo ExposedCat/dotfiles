@@ -25,6 +25,9 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 # System sleep: install on the host, including when called from Distrobox.
 ./services/sleep/manage install
 
+# Bluetooth adapter: keep USB Bluetooth controllers out of autosuspend.
+./services/bluetooth/manage install
+
 # Quiet server mode: load nct6775 fan control and map power-saver to the quiet server tuned profile.
 ./services/power/manage install
 
@@ -270,10 +273,23 @@ fi
 
 # Audio: install profiles before enabling the WirePlumber rules.
 install -d -- "$config/alsa-card-profile/mixer/profile-sets" "$config/wireplumber/wireplumber.conf.d" "$config/pipewire/pipewire.conf.d"
-install -m 0644 ./pipewire/pipewire.conf.d/10-min-quantum.conf "$config/pipewire/pipewire.conf.d/"
-install -m 0644 ./alsa-card-profile/mixer/profile-sets/{omen-hdmi5-only,podmic-input-only}.conf "$config/alsa-card-profile/mixer/profile-sets/"
-install -m 0644 ./wireplumber/wireplumber.conf.d/{51-audio-output-cleanup,52-bluetooth-headphones-only}.conf "$config/wireplumber/wireplumber.conf.d/"
-"${host[@]}" systemctl --user restart pipewire pipewire-pulse wireplumber
+audio_changed=false
+for pair in \
+    "./pipewire/pipewire.conf.d/10-min-quantum.conf:$config/pipewire/pipewire.conf.d/10-min-quantum.conf" \
+    "./alsa-card-profile/mixer/profile-sets/omen-hdmi5-only.conf:$config/alsa-card-profile/mixer/profile-sets/omen-hdmi5-only.conf" \
+    "./alsa-card-profile/mixer/profile-sets/podmic-input-only.conf:$config/alsa-card-profile/mixer/profile-sets/podmic-input-only.conf" \
+    "./wireplumber/wireplumber.conf.d/51-audio-output-cleanup.conf:$config/wireplumber/wireplumber.conf.d/51-audio-output-cleanup.conf" \
+    "./wireplumber/wireplumber.conf.d/52-bluetooth-headphones-only.conf:$config/wireplumber/wireplumber.conf.d/52-bluetooth-headphones-only.conf"; do
+    src=${pair%%:*}
+    dst=${pair#*:}
+    if ! cmp -s -- "$src" "$dst"; then
+        install -m 0644 -- "$src" "$dst"
+        audio_changed=true
+    fi
+done
+if "$audio_changed"; then
+    "${host[@]}" systemctl --user restart pipewire pipewire-pulse wireplumber
+fi
 
 # Change the next boot's login manager only after the desktop is installed.
 if "$auto_login"; then

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(realpath "${BASH_SOURCE[0]}")
+source_dir=$(dirname "$script")
+
+case "$#:${1:-}" in
+    1:install|1:dump|2:dump) ;;
+    *) echo "Usage: $0 install | dump [DIRECTORY]" >&2; exit 2 ;;
+esac
+
+if [[ -e /run/.containerenv || -e /.dockerenv ]]; then
+    exec distrobox-host-exec bash "$script" "$@"
+fi
+
+udev_rule=/etc/udev/rules.d/99-bluetooth-no-autosuspend.rules
+modprobe_conf=/etc/modprobe.d/btusb-no-autosuspend.conf
+
+if [[ $1 == dump ]]; then
+    output=${2:-$source_dir}
+    for source in "$udev_rule" "$modprobe_conf"; do
+        [[ -r $source ]] || { echo "Cannot read $source" >&2; exit 1; }
+    done
+    cp "$udev_rule" "$modprobe_conf" "$output/"
+    exit 0
+fi
+
+if (( EUID != 0 )); then
+    exec sudo bash "$script" "$@"
+fi
+
+install -d -m 0755 /etc/udev/rules.d /etc/modprobe.d
+install -o root -g root -m 0644 "$source_dir/99-bluetooth-no-autosuspend.rules" "$udev_rule"
+install -o root -g root -m 0644 "$source_dir/btusb-no-autosuspend.conf" "$modprobe_conf"
+if command -v restorecon >/dev/null; then
+    restorecon "$udev_rule" "$modprobe_conf"
+fi
+udevadm control --reload-rules
+
+if [[ -w /sys/module/btusb/parameters/enable_autosuspend ]]; then
+    printf '0\n' > /sys/module/btusb/parameters/enable_autosuspend
+fi
+
+for device in /sys/bus/usb/devices/*; do
+    [[ -r $device/power/control ]] || continue
+    is_bt=false
+    if [[ -r $device/idVendor && -r $device/idProduct ]] \
+        && [[ $(<"$device/idVendor") == 2357 && $(<"$device/idProduct") == 0604 ]]; then
+        is_bt=true
+    elif [[ -r $device/bDeviceClass && -r $device/bDeviceSubClass && -r $device/bDeviceProtocol ]] \
+        && [[ $(<"$device/bDeviceClass") == e0 && $(<"$device/bDeviceSubClass") == 01 && $(<"$device/bDeviceProtocol") == 01 ]]; then
+        is_bt=true
+    fi
+    if "$is_bt"; then
+        printf 'on\n' > "$device/power/control"
+        printf 'Disabled USB autosuspend for Bluetooth controller: %s\n' "${device##*/}"
+    fi
+done
+echo 'Bluetooth USB autosuspend prevention installed.'
