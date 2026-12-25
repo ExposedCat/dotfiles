@@ -69,7 +69,7 @@ PanelWindow {
     property bool suppressHover: false
     property string shownPanel: ""
     property bool panelCentered: false
-    readonly property var paneNames: ["launcher", "portal", "credentials", "authentication", "notifications", "calendar", "bluetooth", "vpn", "camera", "ethernet", "power", "media", "mixer", "system", "weather"]
+    readonly property var paneNames: ["launcher", "portal", "credentials", "authentication", "notifications", "calendar", "bluetooth", "vpn", "camera", "power", "media", "mixer", "system", "weather"]
     readonly property bool paneHasSearch: ["launcher", "portal", "credentials", "authentication", "weather"].includes(shell.panel)
     property var retained: ({})
     readonly property bool workspaceFeedbackVisible: !expanded && !hiddenPanelVisible && !pillConcealed
@@ -91,7 +91,10 @@ PanelWindow {
         const next = Object.assign({}, retained); next[name] = true; retained = next;
     }
     function componentFor(name) {
-        return ({launcher: launcherComponent, portal: portalComponent, credentials: credentialComponent, authentication: authenticationComponent, notifications: notificationsComponent, calendar: calendarComponent, bluetooth: bluetoothComponent, vpn: vpnComponent, camera: cameraComponent, ethernet: networkComponent, power: powerComponent, media: mediaComponent, mixer: mixerComponent, system: statsComponent, weather: weatherComponent})[name];
+        return ({launcher: launcherComponent, portal: portalComponent, credentials: credentialComponent, authentication: authenticationComponent, notifications: notificationsComponent, calendar: calendarComponent, bluetooth: bluetoothComponent, vpn: vpnComponent, camera: cameraComponent, power: powerComponent, media: mediaComponent, mixer: mixerComponent, system: statsComponent, weather: weatherComponent})[name];
+    }
+    function mixColor(a, b, t) {
+        return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
     }
     Timer { id: warm; interval: 100; onTriggered: { bar.retain("launcher"); bar.retain("media"); bar.retain("mixer"); } }
     Timer { id: unload; interval: 120000; onTriggered: { const keep = {}; for (const name of ["launcher", "media", "mixer"]) if (bar.retained[name]) keep[name] = true; bar.retained = keep; } }
@@ -101,9 +104,8 @@ PanelWindow {
     property real calendarHeight: 560
     readonly property int calendarInset: 20
     property real mediaHeight: 240
-    property real systemHeight: 480
+    property real systemHeight: 540
     property real weatherHeight: 220
-    property real networkHeight: 270
     property real vpnHeight: 160
     property real cameraHeight: 330
     property real bluetoothHeight: 340
@@ -168,7 +170,6 @@ PanelWindow {
     onCalendarWidthChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
     onCalendarHeightChanged: { if (shell.panel === "calendar") selectPanel("calendar"); }
     onSystemHeightChanged: { if (shell.panel === "system") selectPanel("system"); }
-    onNetworkHeightChanged: { if (shell.panel === "ethernet") selectPanel("ethernet"); }
     onVpnHeightChanged: { if (shell.panel === "vpn") selectPanel("vpn"); }
     onCameraHeightChanged: { if (shell.panel === "camera") selectPanel("camera"); }
     onBluetoothHeightChanged: { if (shell.panel === "bluetooth") selectPanel("bluetooth"); }
@@ -254,7 +255,7 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.namespace: "dotfiles-bar"
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: hidden || shell.captureActive ? WlrKeyboardFocus.None : shell.panel === "authentication" ? WlrKeyboardFocus.Exclusive : ["launcher", "portal", "credentials", "media", "mixer", "system", "power", "ethernet", "bluetooth", "vpn", "camera", "calendar", "weather"].includes(shell.panel) ? WlrKeyboardFocus.OnDemand : shell.panel === "notifications" ? centerFocus.keyboardMode : fullscreen && shell.superHeld && shell.focusedScreen === screen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: hidden || shell.captureActive ? WlrKeyboardFocus.None : shell.panel === "authentication" ? WlrKeyboardFocus.Exclusive : ["launcher", "portal", "credentials", "media", "mixer", "system", "power", "bluetooth", "vpn", "camera", "calendar", "weather"].includes(shell.panel) ? WlrKeyboardFocus.OnDemand : shell.panel === "notifications" ? centerFocus.keyboardMode : fullscreen && shell.superHeld && shell.focusedScreen === screen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     Region { id: pillInput; item: pill }
     // A fast pointer can reach the controls before the painted pill does.
     // Keep that destination interactive throughout hover expansion.
@@ -298,8 +299,8 @@ PanelWindow {
         // layout must not be resized to the compact pill while still visible.
         const portalWidth = portalPane?.desiredWidth || (shell.portal.data.kind === "share" ? 680 : shell.portal.data.kind === "access" ? 440 : 560);
         const maxHeight = name === "bluetooth" && panelCentered ? height - bluetoothY - 12 : height - 24;
-        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : ["ethernet", "vpn"].includes(name) ? 460 : name === "camera" ? (shell.camera.previewExpanded ? Math.min(width - 48, 1040) : shell.camera.waytuberActive ? 820 : 580) : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
-        paneHeight = Math.min(maxHeight, name === "authentication" ? (authenticationPane?.desiredHeight || 260) : name === "credentials" ? (credentialPane?.desiredHeight || 340) : name === "portal" ? (portalPane?.desiredHeight || 428) : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "camera" ? cameraHeight : name === "ethernet" ? networkHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
+        paneWidth = Math.min(width - 24, name === "authentication" ? (authenticationPane?.desiredWidth || 480) : name === "credentials" ? (credentialPane?.desiredWidth || 460) : name === "vpn" ? 460 : name === "camera" ? (shell.camera.previewExpanded ? Math.min(width - 48, 1040) : shell.camera.waytuberActive ? 820 : 580) : name === "bluetooth" ? 520 : name === "portal" ? portalWidth : name === "launcher" ? 560 : name === "weather" ? 1060 : name === "mixer" ? 680 : name === "calendar" ? calendarWidth : name === "power" ? 600 : 620);
+        paneHeight = Math.min(maxHeight, name === "authentication" ? (authenticationPane?.desiredHeight || 260) : name === "credentials" ? (credentialPane?.desiredHeight || 340) : name === "portal" ? (portalPane?.desiredHeight || 428) : name === "launcher" ? 428 : name === "mixer" ? mixerHeight : name === "notifications" ? 816 : name === "calendar" ? calendarHeight : name === "bluetooth" ? bluetoothHeight : name === "vpn" ? vpnHeight : name === "camera" ? cameraHeight : name === "media" ? mediaHeight : name === "system" ? systemHeight : name === "weather" ? weatherHeight : name === "power" ? powerHeight : 220);
         retain(name); shownPanel = name;
     }
     Connections {
@@ -429,7 +430,7 @@ PanelWindow {
                 Item {
                     id: timeButton
                     visible: !bar.feedbackReveal
-                    readonly property real expandedWidth: Math.min(280, bar.popupWidth - 2 * bar.overviewInset - 108)
+                    readonly property real expandedWidth: Math.min(280, bar.popupWidth - 2 * bar.overviewInset - (bar.shell.audio.micInUse ? 224 : 108))
                     readonly property real expandedCenter: bar.popupX + bar.popupWidth / 2
                     width: Math.round(bar.compactClockWidth + (expandedWidth - bar.compactClockWidth) * bar.detailsOpacity)
                     height: Math.round(bar.headerHeight + (bar.overviewTop - 10 - bar.headerHeight) * bar.detailsOpacity)
@@ -517,6 +518,7 @@ PanelWindow {
                     }
                 }
                 ShellButton {
+                    id: notificationButton
                     objectName: "pillNotificationIndicator"
                     readonly property int expandedSize: 48
                     readonly property real compactX: bar.feedbackReveal ? bar.sideInset : layoutChip.compactX + layoutChip.width + bar.notificationGap
@@ -526,6 +528,7 @@ PanelWindow {
                     width: Math.round(bar.notificationCompactWidth + (expandedSize - bar.notificationCompactWidth) * bar.detailsOpacity)
                     height: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * bar.detailsOpacity)
                     radius: hovered || activeFocus ? 17 : height / 2
+                    animateShape: bar.detailsOpacity === 0 || bar.detailsOpacity === 1
                     color: Qt.alpha(hovered || activeFocus ? colors.surfaceContainerHighest : colors.primaryContainer, bar.detailsOpacity)
                     opacity: bar.showNotificationIndicator ? 1 : bar.detailsOpacity
                     visible: opacity > 0
@@ -591,49 +594,64 @@ PanelWindow {
                         }
                     }
                 }
-                Row {
-                    x: Math.round(layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap)
+                ShellButton {
+                    id: micButton
+                    objectName: "pillMicrophoneIndicator"
+                    readonly property int expandedSize: 48
+                    readonly property real compactX: layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
+                    readonly property real expandedX: notificationButton.expandedX - 10 - expandedSize
+                    readonly property bool muted: bar.shell.audio.activeMicsMuted
+                    readonly property color compactColor: muted ? colors.compactChipSurface : colors.tertiary
+                    readonly property color expandedColor: muted
+                        ? (hovered || activeFocus ? colors.surfaceContainerHighest : colors.surfaceContainerHigh)
+                        : (hovered || activeFocus ? Qt.lighter(colors.tertiary, 1.06) : colors.tertiary)
+                    x: Math.round(compactX + (expandedX - compactX) * bar.detailsOpacity)
+                    y: Math.round(bar.privacyRightInset + (22 - bar.privacyRightInset) * bar.detailsOpacity)
+                    width: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * bar.detailsOpacity)
+                    height: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * bar.detailsOpacity)
+                    radius: hovered || activeFocus ? 17 : height / 2
+                    animateShape: bar.detailsOpacity === 0 || bar.detailsOpacity === 1
+                    color: bar.mixColor(compactColor, expandedColor, bar.detailsOpacity)
+                    visible: !bar.feedbackReveal && bar.shell.audio.micInUse
+                    enabled: visible
+                    theme: colors
+                    hint: muted ? "Unmute microphone" : "Mute microphone"
+                    onClicked: bar.shell.audio.toggleActiveMics()
+                    ShellIcon {
+                        name: micButton.muted ? "mic-off-solid" : "mic-solid"
+                        tint: micButton.muted ? colors.compactInk : colors.tertiaryInk
+                        width: bar.privacyIconSize; height: bar.privacyIconSize
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
+                        opacity: 1 - bar.detailsOpacity
+                        visible: opacity > 0
+                    }
+                    ShellIcon {
+                        name: micButton.muted ? "mic-off" : "mic"
+                        tint: micButton.muted ? colors.overviewInk : colors.tertiaryInk
+                        width: 22; height: 22
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
+                        opacity: bar.detailsOpacity
+                        visible: opacity > 0
+                    }
+                }
+                PillPrivacyButton {
+                    objectName: "pillScreenSharingIndicator"
+                    x: Math.round(layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
+                        + (Number(bar.shell.audio.micInUse) + Number(bar.shell.camera.indicatorVisible)) * (bar.privacyButtonWidth + bar.privacyButtonSpacing))
                     y: bar.privacyRightInset
-                    spacing: bar.privacyButtonSpacing
                     opacity: 1 - bar.detailsOpacity
-                    visible: !bar.feedbackReveal && opacity > 0
-                    enabled: opacity > 0.5
-                    PillPrivacyButton {
-                        objectName: "pillMicrophoneIndicator"
-                        visible: bar.shell.audio.micInUse
-                        theme: colors
-                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
-                        iconSize: bar.privacyIconSize
-                        badgeColor: bar.shell.audio.activeMicsMuted ? colors.compactChipSurface : colors.tertiary
-                        iconTint: bar.shell.audio.activeMicsMuted ? colors.compactInk : colors.tertiaryInk
-                        icon: bar.shell.audio.activeMicsMuted ? "mic-off-solid" : "mic-solid"
-                        hint: bar.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
-                        onClicked: bar.shell.audio.toggleActiveMics()
-                    }
-                    PillPrivacyButton {
-                        objectName: "pillCameraIndicator"
-                        visible: bar.shell.camera.indicatorVisible
-                        theme: colors
-                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
-                        iconSize: bar.privacyIconSize
-                        badgeColor: bar.shell.camera.cameraLive ? colors.green : colors.compactChipSurface
-                        iconTint: bar.shell.camera.cameraLive ? colors.greenInk : colors.compactInk
-                        icon: bar.shell.camera.waytuberOn ? "video-solid" : "video-off-solid"
-                        hint: bar.shell.camera.summary
-                        onClicked: bar.openPanel("camera")
-                    }
-                    PillPrivacyButton {
-                        objectName: "pillScreenSharingIndicator"
-                        visible: bar.shell.screenSharing
-                        theme: colors
-                        width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
-                        iconSize: bar.privacyIconSize
-                        badgeColor: colors.errorRole
-                        iconTint: colors.errorInk
-                        icon: "screen-share-solid"
-                        hint: "Stop screen sharing"
-                        onClicked: bar.shell.stopScreenSharing()
-                    }
+                    visible: !bar.feedbackReveal && bar.shell.screenSharing && opacity > 0
+                    enabled: visible && opacity > 0.5
+                    theme: colors
+                    width: bar.privacyButtonWidth; height: bar.privacyButtonWidth
+                    iconSize: bar.privacyIconSize
+                    badgeColor: colors.errorRole
+                    iconTint: colors.errorInk
+                    icon: "screen-share-solid"
+                    hint: "Stop screen sharing"
+                    onClicked: bar.shell.stopScreenSharing()
                 }
                 PillOverview {
                     id: overview
@@ -647,6 +665,57 @@ PanelWindow {
                     onTrayMenuRequested: (trayItem, trayAnchor) => {
                         const point = trayAnchor.mapToItem(bar.contentItem, 0, trayAnchor.height);
                         trayMenu.open(trayItem, bar, point.x, point.y, trayAnchor.width);
+                    }
+                }
+                ShellButton {
+                    id: cameraButton
+                    objectName: "pillCameraIndicator"
+                    readonly property bool compactShown: bar.shell.camera.indicatorVisible
+                    readonly property bool active: bar.shell.camera.waytuberOn
+                    readonly property bool live: bar.shell.camera.cameraLive
+                    readonly property real morph: compactShown ? bar.detailsOpacity : 1
+                    readonly property real compactX: layoutChip.compactX + layoutChip.width + bar.notificationSpace + bar.privacyGap
+                        + (bar.shell.audio.micInUse ? bar.privacyButtonWidth + bar.privacyButtonSpacing : 0)
+                    readonly property real expandedX: overview.x + overview.cameraSlotX
+                    readonly property real expandedY: overview.y + overview.cameraSlotY
+                    readonly property int expandedSize: colors.overviewControlSize
+                    readonly property color compactColor: live ? colors.green : colors.compactChipSurface
+                    readonly property color expandedColor: active ? colors.primary
+                        : hovered || activeFocus ? Qt.lighter(colors.surfaceContainerHighest, 1.12)
+                        : colors.surfaceContainerHighest
+                    readonly property real expandedRadius: active ? colors.overviewControlRadius
+                        : hovered || activeFocus ? 22 : expandedSize / 2
+                    x: Math.round(compactX + (expandedX - compactX) * morph)
+                    y: Math.round(bar.privacyRightInset + (expandedY - bar.privacyRightInset) * morph)
+                    width: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * morph)
+                    height: Math.round(bar.privacyButtonWidth + (expandedSize - bar.privacyButtonWidth) * morph)
+                    radius: bar.privacyButtonWidth / 2 + (expandedRadius - bar.privacyButtonWidth / 2) * morph
+                    animateShape: bar.detailsOpacity === 0 || bar.detailsOpacity === 1
+                    color: bar.mixColor(compactColor, expandedColor, morph)
+                    opacity: compactShown ? 1 : bar.detailsOpacity
+                    visible: !bar.feedbackReveal && opacity > 0
+                    enabled: !bar.feedbackReveal && (compactShown || (bar.popupOpen && bar.detailsOpacity > 0.95))
+                    theme: colors
+                    selected: active
+                    hint: bar.shell.camera.summary
+                    onClicked: bar.openPanel("camera")
+                    ShellIcon {
+                        name: cameraButton.active ? "video-solid" : "video-off-solid"
+                        tint: cameraButton.live ? colors.greenInk : colors.compactInk
+                        width: bar.privacyIconSize; height: bar.privacyIconSize
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
+                        opacity: cameraButton.compactShown ? 1 - bar.detailsOpacity : 0
+                        visible: opacity > 0
+                    }
+                    ShellIcon {
+                        name: cameraButton.active ? "video" : "video-off"
+                        tint: cameraButton.active ? colors.primaryInk : colors.overviewInk
+                        width: colors.overviewControlIconSize; height: colors.overviewControlIconSize
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
+                        opacity: bar.detailsOpacity
+                        visible: opacity > 0
                     }
                 }
             }
@@ -776,14 +845,6 @@ PanelWindow {
             bottomMargin: panelLoader.bottomInset
             onImplicitHeightChanged: bar.cameraHeight = Math.min(bar.height - 32, implicitHeight + 2 * bar.overviewInset)
             Component.onCompleted: bar.cameraHeight = Math.min(bar.height - 32, implicitHeight + 2 * bar.overviewInset)
-        }
-    }
-    Component {
-        id: networkComponent
-        EthernetMenu {
-            shell: bar.shell; theme: colors
-            onImplicitHeightChanged: bar.networkHeight = implicitHeight + 40
-            Component.onCompleted: bar.networkHeight = implicitHeight + 40
         }
     }
     Component {

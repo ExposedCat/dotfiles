@@ -21,7 +21,7 @@ Rectangle {
 
     RowLayout {
         anchors { fill: parent; margins: root.padding; rightMargin: 14 }
-        spacing: root.coverSize === 68 ? 14 : 10
+        spacing: root.coverSize === 74 ? 14 : 10
 
         Item {
             Layout.preferredWidth: root.coverSize; Layout.preferredHeight: root.coverSize
@@ -156,7 +156,7 @@ Rectangle {
                         theme: root.theme
                         width: root.playing ? 48 : 40; height: 40
                         radius: root.playing ? 14 : 20
-                        iconSize: 19
+                        iconSize: 20
                         icon: root.playing ? "pause" : "play"
                         hint: (root.playing ? "Pause " : "Play ") + (root.player?.identity || "media")
                         selected: root.playing
@@ -215,10 +215,11 @@ Rectangle {
     }
 
     component Transport: ShellButton {
+        anchors.verticalCenter: parent.verticalCenter
         theme: root.theme
         width: 34; height: 34
         radius: 17; iconSize: 18
         iconTint: root.theme.secondaryContainerInk
-        color: hovered || activeFocus ? Qt.alpha(root.theme.secondaryContainerInk, 0.14) : "transparent"
+        color: Qt.alpha(root.theme.secondaryContainerInk, hovered || activeFocus ? 0.14 : 0)
     }
 }

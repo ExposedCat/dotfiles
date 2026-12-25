@@ -26,6 +26,7 @@ Rectangle {
     property int iconSize: 21
     property bool pending: false
     property bool elideText: false
+    property bool animateShape: true
     implicitWidth: content.implicitWidth + 22
     implicitHeight: 36
     radius: 12
@@ -35,8 +36,8 @@ Rectangle {
         : Qt.alpha(theme.surfaceContainerHighest, 0)
     opacity: enabled || pending ? 1 : 0.45
     scale: pointer.pressed ? 0.95 : 1
-    Behavior on color { ColorAnimation { duration: 150 } }
-    Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.15 } }
+    Behavior on color { enabled: root.animateShape; ColorAnimation { duration: 150 } }
+    Behavior on radius { enabled: root.animateShape; NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.15 } }
     Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
     RowLayout {
         id: content

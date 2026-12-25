@@ -121,7 +121,7 @@ hl.config({
     misc = {
         animate_manual_resizes = true,
         disable_hyprland_logo = true,
-        focus_on_activate = true,
+        focus_on_activate = false,
         mouse_move_enables_dpms = true,
         key_press_enables_dpms = true,
     },

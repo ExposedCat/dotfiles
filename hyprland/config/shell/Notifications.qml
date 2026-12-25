@@ -49,6 +49,7 @@ Scope {
     property var replying: ({})
     property var drafts: ({})
     signal replyFocusRequested(string surface)
+    signal activationRequested(string desktopEntry, string appName, string appIcon, int senderPid, bool allowFallback, bool immediate)
     readonly property string generation: Quickshell.env("INVOCATION_ID") || Date.now().toString(36)
     property bool loaded: false
     readonly property int unread: entries.filter(e => !e.read).length
@@ -179,11 +180,36 @@ Scope {
         if (!unread) return;
         entries = entries.map(e => e.read || (id !== null && e.id !== id) ? e : Object.assign({}, e, {read: true}));
     }
+    function notificationTarget(id) {
+        const n = live[id];
+        const entry = entries.find(e => e.id === id) || popups.find(e => e.id === id);
+        return {
+            desktopEntry: n?.desktopEntry || entry?.desktopEntry || "",
+            appName: n?.appName || entry?.appName || "",
+            appIcon: n?.appIcon || entry?.icon || "",
+            senderPid: Number(n?.hints?.["sender-pid"] || entry?.senderPid || 0),
+        };
+    }
     function invoke(id, action) {
         const n = live[id];
         if (!n) return;
         const a = n.actions.find(a => a.identifier === action);
-        if (a) { a.invoke(); remove(id); }
+        if (a) {
+            const target = notificationTarget(id);
+            activationRequested(target.desktopEntry, target.appName, target.appIcon, target.senderPid, action === "default", false);
+            a.invoke();
+            remove(id);
+        }
+    }
+    function activate(id, fromCenter) {
+        const n = live[id];
+        if (n && n.actions.some(a => a.identifier === "default")) {
+            invoke(id, "default");
+            return;
+        }
+        const target = notificationTarget(id);
+        activationRequested(target.desktopEntry, target.appName, target.appIcon, target.senderPid, true, true);
+        if (!fromCenter) dismissBanner(id, true);
     }
     function receive(n, initial = true) {
         if (initial) n.tracked = true;
@@ -194,7 +220,10 @@ Scope {
         const fading = Object.assign({}, removing); delete fading[id]; removing = fading;
         const previous = entries.find(e => e.id === id) || popups.find(e => e.id === id);
         const entry = {id: id, app: String(n.appName || "Notification").slice(0, 200),
-            desktopEntry: n.desktopEntry || "", icon: n.appIcon || "", image: n.image || "", summary: String(n.summary).slice(0, 500), body: String(n.body).slice(0, 6000),
+            appName: String(n.appName || "").slice(0, 200),
+            desktopEntry: n.desktopEntry || "", icon: n.appIcon || "", image: n.image || "",
+            senderPid: Number(n.hints?.["sender-pid"] || 0),
+            summary: String(n.summary).slice(0, 500), body: String(n.body).slice(0, 6000),
             time: previous ? previous.time : Date.now(), read: !initial && previous ? previous.read : centerOpen, critical: n.urgency === 2};
         const next = Object.assign({}, live); next[id] = n; live = next;
         if (!n.transient) {

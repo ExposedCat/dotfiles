@@ -21,7 +21,7 @@ Item {
     readonly property real shoulder: theme.panelWing + Math.min(12, Math.max(0, requestedOriginWidth - theme.panelWing * 2) / 8)
     readonly property bool leftEdge: requestedOriginX <= 7
     readonly property bool rightEdge: requestedOriginX + requestedOriginWidth >= screenWidth - 7
-    readonly property real requestedWidth: Math.min(shown === "notifications" ? 1040 : shown === "power" ? 316 : shown === "ethernet" ? 390 : 400, screenWidth - 12 - (leftEdge || rightEdge ? shoulder : 0))
+    readonly property real requestedWidth: Math.min(shown === "notifications" ? 1040 : shown === "power" ? 316 : 400, screenWidth - 12 - (leftEdge || rightEdge ? shoulder : 0))
     readonly property real requestedHeight: shown === "notifications" ? Math.min(820, screenHeight - 64) : shown === "power" ? 180 : shown === "bluetooth" ? Math.min(500, screenHeight - 64) : 232
     readonly property real requestedX: leftEdge ? requestedOriginX + shoulder : rightEdge ? requestedOriginX + requestedOriginWidth - shoulder - requestedWidth : Math.max(6, Math.min(screenWidth - requestedWidth - 6, requestedOriginX + requestedOriginWidth / 2 - requestedWidth / 2))
     property real targetWidth: requestedWidth

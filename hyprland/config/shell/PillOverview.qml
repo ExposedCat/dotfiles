@@ -21,6 +21,8 @@ Item {
     implicitHeight: footerTop + footerHeight
     readonly property real footerGapLeft: workspaceWidget.x + workspaceWidget.width + gap
     readonly property real footerGapRight: trayStrip.x - gap
+    readonly property real cameraSlotX: controlGrid.x + cameraSlot.x
+    readonly property real cameraSlotY: controlGrid.y + cameraSlot.y
 
     ShellButton {
         id: weatherTile
@@ -28,17 +30,19 @@ Item {
         theme: root.theme
         width: Math.max(0, controlGrid.x - root.gap)
         height: root.actionsHeight
-        radius: hovered ? 24 : root.theme.overviewTileRadius
+        radius: 24
         color: root.theme.tertiaryContainer
         hint: root.shell.weather.summary
         onClicked: root.panelRequested("weather")
 
-        Column {
-            anchors { left: parent.left; right: parent.right; margins: 16; verticalCenter: parent.verticalCenter }
-            spacing: 6
+        ColumnLayout {
+            readonly property int verticalPad: Math.max(12, Math.min(16, Math.round((parent.height - 122) / 2)))
+            anchors { fill: parent; leftMargin: 16; rightMargin: 16; topMargin: verticalPad; bottomMargin: verticalPad }
+            spacing: 0
 
             Item {
-                width: parent.width; height: Math.max(city.implicitHeight, arrowPill.height)
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(city.implicitHeight, arrowPill.height)
                 Text {
                     id: city
                     anchors { left: parent.left; right: arrowPill.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
@@ -55,6 +59,7 @@ Item {
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     width: 30; height: 30; radius: 15
                     color: Qt.alpha(root.theme.tertiaryContainerInk, weatherTile.hovered ? 0.18 : 0.10)
+                    Behavior on color { ColorAnimation { duration: 150 } }
                     ShellIcon {
                         anchors.centerIn: parent
                         width: 17; height: 17
@@ -64,9 +69,11 @@ Item {
                 }
             }
 
+            Item { Layout.fillHeight: true; Layout.minimumHeight: 4 }
+
             RowLayout {
-                width: parent.width
-                height: Math.max(50, implicitHeight)
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(50, implicitHeight)
                 spacing: 10
                 Item {
                     readonly property var badge: root.theme.weatherBadgeStyle(root.shell.weather.day.symbol)
@@ -119,8 +126,10 @@ Item {
                 }
             }
 
+            Item { Layout.fillHeight: true; Layout.minimumHeight: 4 }
+
             Text {
-                width: parent.width
+                Layout.fillWidth: true
                 text: root.shell.weather.current ? root.shell.weather.day.label
                     : root.shell.weather.location ? root.shell.weather.summary : "Set location"
                 elide: Text.ElideRight
@@ -156,8 +165,12 @@ Item {
             hint: "Sound"; onClicked: root.panelRequested("mixer")
             onScrolled: delta => root.shell.audio.adjust(delta > 0 ? 0.05 : -0.05)
         }
-        Control { icon: "activity"; hint: "System statistics"; onClicked: root.panelRequested("system") }
-        Control { icon: "ethernet-port"; hint: "Network"; onClicked: root.panelRequested("ethernet") }
+        Control { icon: "activity"; hint: "System & network"; onClicked: root.panelRequested("system") }
+        Item {
+            id: cameraSlot
+            objectName: "pillOverviewCamera"
+            width: root.controlSize; height: root.controlSize
+        }
         Control {
             objectName: "pillBluetoothButton"
             icon: root.shell.bluetooth.enabled ? "bluetooth" : "bluetooth-off"
@@ -165,22 +178,6 @@ Item {
             hint: "Bluetooth"; onClicked: root.panelRequested("bluetooth")
         }
         Control { icon: "power"; hint: "Power"; danger: true; onClicked: root.panelRequested("power") }
-        Control {
-            objectName: "pillOverviewMicrophone"
-            visible: root.shell.audio.micInUse
-            icon: root.shell.audio.activeMicsMuted ? "mic-off" : "mic"
-            selected: !root.shell.audio.activeMicsMuted
-            hint: root.shell.audio.activeMicsMuted ? "Unmute microphone" : "Mute microphone"
-            onClicked: root.shell.audio.toggleActiveMics()
-        }
-        Control {
-            objectName: "pillOverviewCamera"
-            visible: root.shell.camera.overviewVisible
-            icon: root.shell.camera.waytuberOn ? "video" : "video-off"
-            selected: root.shell.camera.waytuberOn
-            hint: root.shell.camera.summary
-            onClicked: root.panelRequested("camera")
-        }
         Control {
             objectName: "pillOverviewScreenSharing"
             visible: root.shell.screenSharing
@@ -250,7 +247,10 @@ Item {
                             if (event.button === Qt.RightButton || tray.modelData.onlyMenu)
                                 root.trayMenuRequested(tray.modelData, tray);
                             else if (event.button === Qt.MiddleButton) tray.modelData.secondaryActivate();
-                            else tray.modelData.activate();
+                            else {
+                                root.shell.armActivationFocus("", "", "", 0, false, false);
+                                tray.modelData.activate();
+                            }
                         }
                         onWheel: event => tray.modelData.scroll(event.angleDelta.y, false)
                     }

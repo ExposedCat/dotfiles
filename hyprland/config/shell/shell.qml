@@ -59,8 +59,8 @@ ShellRoot {
     readonly property string layoutLabel: layout.toLowerCase().includes("russian") ? "RU" : "EN"
     function toggle(name, screen, originX, originWidth) {
         if (name === "media" && !players.player) return;
-        // Keep the legacy keyboard shortcut pointed at the Ethernet drop.
-        if (name === "connections") name = "ethernet";
+        // Keep legacy network shortcuts pointed at the unified system & network pane.
+        if (name === "connections" || name === "ethernet") name = "system";
         panelScreen = mainScreen;
         if (originX !== undefined) panelOriginX = originX;
         if (originWidth !== undefined) panelOriginWidth = originWidth;
@@ -86,6 +86,50 @@ ShellRoot {
             superHeld = false;
             if (action === "visibility") pillSuppressed = !pillSuppressed;
             else if (action !== "show") toggle(action === "tap" ? "launcher" : action);
+        }
+    }
+    property var pendingActivation: null
+    property string lastActiveWindow: ""
+    function normalizeWindowAddress(raw) {
+        const value = String(raw || "").trim().replace(/^0[xX]/, "").toLowerCase();
+        return /^[0-9a-f]+$/.test(value) ? value : "";
+    }
+    function focusApp(desktopEntry, appName, appIcon, senderPid) {
+        if (!desktopEntry && !appName && !appIcon && !(senderPid > 0)) return;
+        Quickshell.execDetached([helper, "desktop", "focus-app", desktopEntry || "", appName || "", appIcon || "", String(senderPid || 0)]);
+    }
+    function clearActivationFocus() {
+        activationFallback.stop();
+        pendingActivation = null;
+    }
+    function armActivationFocus(desktopEntry, appName, appIcon, senderPid, allowFallback, immediate) {
+        if (fixture) {
+            fixtureEvent("activation-focus", {desktopEntry: desktopEntry || "", appName: appName || "", appIcon: appIcon || "", senderPid: senderPid || 0, allowFallback: !!allowFallback, immediate: !!immediate});
+            return;
+        }
+        clearActivationFocus();
+        if (immediate) {
+            if (allowFallback) focusApp(desktopEntry, appName, appIcon, senderPid);
+            return;
+        }
+        pendingActivation = {
+            desktopEntry: desktopEntry || "",
+            appName: appName || "",
+            appIcon: appIcon || "",
+            senderPid: senderPid || 0,
+            allowFallback: !!allowFallback,
+            initialActive: lastActiveWindow || normalizeWindowAddress(Hyprland.activeToplevel?.address),
+        };
+        activationFallback.interval = allowFallback ? 350 : 750;
+        activationFallback.restart();
+    }
+    Timer {
+        id: activationFallback
+        onTriggered: {
+            const pending = root.pendingActivation;
+            root.pendingActivation = null;
+            if (pending && pending.allowFallback)
+                root.focusApp(pending.desktopEntry, pending.appName, pending.appIcon, pending.senderPid);
         }
     }
     function fixtureEvent(name, data) { console.warn("FIXTURE", JSON.stringify({event: name, data: data})); }
@@ -136,6 +180,8 @@ ShellRoot {
         presentationPaused: root.bannersHidden || centerOpen
         bannerHovered: overlays.banners.hoverHeld
         statePath: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/dotfiles/hyprland/notifications.json"
+        onActivationRequested: (desktopEntry, appName, appIcon, senderPid, allowFallback, immediate) =>
+            root.armActivationFocus(desktopEntry, appName, appIcon, senderPid, allowFallback, immediate)
     }
     BluetoothController { id: bluetoothController; shell: root }
     VpnController { id: vpnController; shell: root }
@@ -241,12 +287,28 @@ ShellRoot {
         function status(): string { return JSON.stringify({pill: bar.pillState, lastGesture: root.lastGesture, pillHidden: root.pillHidden, panel: root.panel, unread: notifications.unread, dnd: notifications.dnd, popups: notifications.popups.length, notifications: notifications.entries.length, volume: sound.volume, muted: sound.muted, osd: osd.visible, osdKind: osd.kind, osdLevel: osd.level, osdOutput: osd.output, layout: root.layout, screenSharing: root.screenSharing, cameraInUse: cameraController.cameraInUse, waytuberActive: cameraController.waytuberActive, fixture: root.fixture, polkit: !!(authenticationController.agent && authenticationController.agent.isRegistered)}); }
     }
     FileView { id: fixtureFile; path: Quickshell.env("DOTFILES_SHELL_FIXTURE") || ""; blockLoading: true; watchChanges: root.fixture; printErrors: false; onFileChanged: reload(); onLoaded: root.loadFixture() }
-    Component.onCompleted: { loadFixture(); if (!fixture) appIndex.refresh(); }
+    Component.onCompleted: { loadFixture(); if (!fixture) { appIndex.refresh(); Hyprland.refreshToplevels(); } }
     Connections {
         target: Hyprland
         function onRawEvent(event) {
-            if (event.name === "activewindowv2" && event.data && root.panel) {
-                bar.applicationFocused();
+            if (event.name === "urgent" && root.pendingActivation) {
+                const addr = root.normalizeWindowAddress(event.data);
+                if (addr) {
+                    root.clearActivationFocus();
+                    Hyprland.dispatch('hl.dsp.focus({ window = "address:0x' + addr + '" })');
+                }
+                return;
+            }
+            if (event.name === "openwindow" && root.pendingActivation) {
+                root.clearActivationFocus();
+            }
+            if (event.name === "activewindowv2") {
+                const addr = root.normalizeWindowAddress(event.data);
+                if (addr) root.lastActiveWindow = addr;
+                if (event.data && root.panel) bar.applicationFocused();
+                if (root.pendingActivation && addr && root.pendingActivation.initialActive && addr !== root.pendingActivation.initialActive) {
+                    root.clearActivationFocus();
+                }
             }
             if (event.name === "custom" && event.data.startsWith("dotfiles-pill,")) {
                 const parts = event.data.split(",");

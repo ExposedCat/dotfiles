@@ -499,6 +499,125 @@ impl LaunchFocusGuard {
     }
 }
 
+fn matching_window_for_pid<F>(
+    clients: &Value,
+    sender_pid: i64,
+    mut flatpak_lookup: F,
+) -> Option<String>
+where
+    F: FnMut(i64) -> Option<String>,
+{
+    if sender_pid <= 0 {
+        return None;
+    }
+    let sender_flatpak = flatpak_lookup(sender_pid).map(|id| id.to_ascii_lowercase());
+    let mut exact: Vec<(i64, String)> = Vec::new();
+    let mut flatpak: Vec<(i64, String)> = Vec::new();
+    for client in rows(clients) {
+        if client["mapped"] != true || client["hidden"] == true {
+            continue;
+        }
+        let Some(addr) = normalize_address(s(client, "address")) else {
+            continue;
+        };
+        let history = client["focusHistoryID"]
+            .as_i64()
+            .filter(|&v| v >= 0)
+            .unwrap_or(i64::MAX);
+        let pid = client["pid"].as_i64().unwrap_or(0);
+        if pid == sender_pid {
+            exact.push((history, addr));
+        } else if let Some(ref target_id) = sender_flatpak
+            && flatpak_lookup(pid)
+                .map(|id| id.to_ascii_lowercase())
+                .as_deref()
+                == Some(target_id.as_str())
+        {
+            flatpak.push((history, addr));
+        }
+    }
+    exact.sort();
+    if let Some((_, addr)) = exact.into_iter().next() {
+        return Some(addr);
+    }
+    flatpak.sort();
+    flatpak.into_iter().next().map(|(_, addr)| addr)
+}
+
+fn desktop_entry_keys(desktop_entry: &str) -> Vec<String> {
+    let trimmed = desktop_entry.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let base = trimmed.strip_suffix(".desktop").unwrap_or(trimmed);
+    let id = format!("{base}.desktop");
+    let mut keys = gio_unix::DesktopAppInfo::new(&id)
+        .map(|app| app_match_keys(&app, &id))
+        .unwrap_or_default();
+    push_key(&mut keys, base);
+    keys
+}
+
+fn fallback_app_keys(app_name: &str, app_icon: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let icon = app_icon.trim();
+    if !icon.is_empty() && !icon.contains('/') && !icon.contains(':') {
+        push_key(&mut keys, icon);
+    }
+    let name = app_name.trim();
+    if !name.is_empty() {
+        push_key(&mut keys, name);
+        let lower_name = name.to_ascii_lowercase();
+        for info in gio::AppInfo::all() {
+            if info.display_name().as_str().to_ascii_lowercase() != lower_name {
+                continue;
+            }
+            if let Some(desktop) = info.downcast_ref::<gio_unix::DesktopAppInfo>()
+                && let Some(id) = info.id()
+            {
+                for key in app_match_keys(desktop, id.as_str()) {
+                    push_key(&mut keys, &key);
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn focus_app(desktop_entry: &str, app_name: &str, app_icon: &str, sender_pid: i64) -> Result<()> {
+    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return Ok(());
+    }
+    let clients = json(&["hyprctl", "-j", "clients"])?;
+    let target = matching_window_for_pid(
+        &clients,
+        sender_pid,
+        crate::portals_extra::flatpak_id_for_pid,
+    )
+    .or_else(|| {
+        let keys = desktop_entry_keys(desktop_entry);
+        matching_windows(&clients, &keys, crate::portals_extra::flatpak_id_for_pid)
+            .into_iter()
+            .next()
+    })
+    .or_else(|| {
+        let keys = fallback_app_keys(app_name, app_icon);
+        matching_windows(&clients, &keys, crate::portals_extra::flatpak_id_for_pid)
+            .into_iter()
+            .next()
+    });
+    let Some(target) = target else {
+        return Ok(());
+    };
+    let active = json(&["hyprctl", "-j", "activewindow"])
+        .ok()
+        .and_then(|v| normalize_address(s(&v, "address")));
+    if active.as_deref() != Some(target.as_str()) {
+        focus_window_address(&target);
+    }
+    Ok(())
+}
+
 pub fn launch(identity: &str) -> Result<()> {
     let app = gio_unix::DesktopAppInfo::new(identity)
         .filter(|a| a.should_show())
@@ -669,6 +788,12 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         "apps-list" => emit(&json!(apps())),
         "app-launch" => launch(arg(args, 1)?),
+        "focus-app" => focus_app(
+            args.get(1).map(String::as_str).unwrap_or(""),
+            args.get(2).map(String::as_str).unwrap_or(""),
+            args.get(3).map(String::as_str).unwrap_or(""),
+            args.get(4).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+        ),
         "clipboard" => ipc(&["clipboard", &clipboard::location()?.to_string()]),
         "clipboard-watch" => clipboard::watch(),
         "clipboard-list" => clipboard::list(),
@@ -791,5 +916,46 @@ mod tests {
             classify_socket2_event("urgent>>999\n", &candidates, Some("111")),
             Socket2Outcome::Ignore
         );
+    }
+
+    #[test]
+    fn matching_window_for_pid_prefers_exact_pid_then_flatpak_sibling() {
+        let clients = json!([
+            {
+                "address": "0x200",
+                "mapped": true,
+                "hidden": false,
+                "pid": 200,
+                "focusHistoryID": 2
+            },
+            {
+                "address": "0x100",
+                "mapped": true,
+                "hidden": false,
+                "pid": 100,
+                "focusHistoryID": 5
+            },
+            {
+                "address": "0x300",
+                "mapped": true,
+                "hidden": false,
+                "pid": 300,
+                "focusHistoryID": 1
+            }
+        ]);
+        let flatpak_of = |pid: i64| match pid {
+            100 | 200 | 201 => Some("org.telegram.desktop".into()),
+            _ => None,
+        };
+        assert_eq!(
+            matching_window_for_pid(&clients, 100, flatpak_of).as_deref(),
+            Some("100")
+        );
+        assert_eq!(
+            matching_window_for_pid(&clients, 201, flatpak_of).as_deref(),
+            Some("200")
+        );
+        assert_eq!(matching_window_for_pid(&clients, 999, flatpak_of), None);
+        assert_eq!(matching_window_for_pid(&clients, 0, flatpak_of), None);
     }
 }

@@ -59,7 +59,7 @@ ShellTheme {
     readonly property color overviewBase: "#211f22"
     readonly property var overviewGradient: []
     readonly property var popupGradients: ({
-        mixer: [], weather: [], calendar: [], ethernet: [], vpn: [], camera: [],
+        mixer: [], weather: [], calendar: [], vpn: [], camera: [],
         media: [], power: [], bluetooth: [], system: [], notifications: [],
         launcher: [], clipboard: [], tray: [], share: [], apps: [],
         access: [], credentials: [], authentication: []
