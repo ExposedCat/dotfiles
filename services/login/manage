@@ -77,7 +77,9 @@ mv "$config.new" "$config"
 restorecon "$config" 2>/dev/null || true
 
 # Takes effect on the next boot; the running session is left alone.
-systemctl disable gdm.service
+if systemctl list-unit-files gdm.service --no-legend 2>/dev/null | grep -q '^gdm\.service'; then
+    systemctl disable gdm.service
+fi
 systemctl enable --force greetd.service
 echo "Auto-login for $user is set up. It takes effect on the next boot."
 echo "To return to GDM: $script revert"
