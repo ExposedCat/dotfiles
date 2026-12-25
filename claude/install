@@ -68,6 +68,8 @@ link_instructions() {
 
 link_skills Claude "$claude_directory"
 link_skills Antigravity "$antigravity_directory"
+link_skills Copilot "$HOME/.copilot"
+link_skills Kimi "$HOME/.kimi-code"
 
 install -Dm0644 -- "$directory/../codex/AGENTS.md" "$codex_instructions"
 link_instructions "$claude_directory/CLAUDE.md"
