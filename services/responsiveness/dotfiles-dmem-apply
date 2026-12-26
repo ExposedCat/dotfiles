@@ -48,7 +48,7 @@ for region in "${!regions[@]}"; do
     session_low=$(align_mib $(( cap * 12 / 100 )))
     gui_min=$(align_mib $(( cap * 9 / 100 )))
     gui_low=$(align_mib $(( cap * 12 / 100 )))
-    workload_max=$(align_mib $(( cap * 80 / 100 )))
+    workload_max=$(align_mib $(( cap * 75 / 100 )))
 
     write_dmem "$cg_root/user.slice/dmem.min" "$region" "$user_min"
     write_dmem "$cg_root/user.slice/dmem.low" "$region" "$user_low"
@@ -94,5 +94,13 @@ for region in "${!regions[@]}"; do
         if [[ -d $user_svc/user.slice ]]; then
             write_dmem "$user_svc/user.slice/dmem.max" "$region" "$workload_max"
         fi
+
+        for top_entry in "$user_svc"/*; do
+            [[ -d $top_entry ]] || continue
+            case $(basename "$top_entry") in
+                session.slice|app.slice|init.scope|uresourced.service|user.slice|.control) continue ;;
+            esac
+            write_dmem "$top_entry/dmem.max" "$region" "$workload_max"
+        done
     done
 done

@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+import time
+from dataclasses import dataclass
+from enum import IntEnum
+from pathlib import Path
+
+
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+FAST_INTERVAL_SEC = 0.5
+RECOVERY_INTERVAL_SEC = 0.2
+HOUSEKEEPING_INTERVAL_SEC = 5.0
+SESSION_OOM_SCORE_ADJ = -500
+WORKLOAD_OOM_SCORE_ADJ = 500
+PROTECTED_APP_SERVICES = frozenset({
+    "dconf.service",
+    "dbus.socket",
+    "dotfiles-goa-daemon.service",
+    "flatpak-portal.service",
+    "gcr-ssh-agent.service",
+    "gcr-ssh-agent.socket",
+    "mpris-proxy.service",
+    "oo7-daemon.service",
+    "oo7-portal.service",
+    "openlogi-agent.service",
+    "xdg-desktop-portal-gnome.service",
+    "xdg-desktop-portal-gtk.service",
+})
+KNOWN_USER_TOP_ENTRIES = frozenset({
+    ".control",
+    "app.slice",
+    "background.slice",
+    "init.scope",
+    "session.slice",
+    "uresourced.service",
+    "user.slice",
+})
+
+
+class Tier(IntEnum):
+    PROTECTED = 0
+    TIER2 = 1
+    TIER1 = 2
+
+
+@dataclass(frozen=True)
+class MemInfo:
+    total: int
+    available: int
+    swap_total: int
+    swap_free: int
+
+
+@dataclass(frozen=True)
+class GpuCard:
+    name: str
+    vram_total: int
+    vram_used: int
+    gtt_total: int
+    gtt_used: int
+
+
+@dataclass(frozen=True)
+class PressureEvent:
+    kind: str
+    allow_tier2: bool
+    summary: str
+
+
+@dataclass(frozen=True)
+class ProcSnapshot:
+    pid: int
+    comm: str
+    cgroup: str
+    tier: Tier
+    rss_bytes: int
+    gtt_bytes: int
+    vram_bytes: int
+
+
+def align_mib(num_bytes: int) -> int:
+    return (num_bytes // MIB) * MIB
+
+
+def parse_size_tokens(value: str, unit: str) -> int:
+    amount = int(value)
+    if unit == "KiB":
+        return amount * 1024
+    if unit == "MiB":
+        return amount * MIB
+    if unit == "GiB":
+        return amount * GIB
+    return amount
+
+
+def read_meminfo(proc_root: Path = Path("/proc")) -> MemInfo:
+    values: dict[str, int] = {}
+    with (proc_root / "meminfo").open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if ":" not in line:
+                continue
+            key, rest = line.split(":", 1)
+            if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                parts = rest.split()
+                if parts:
+                    values[key] = int(parts[0]) * 1024
+    return MemInfo(
+        total=values.get("MemTotal", 0),
+        available=values.get("MemAvailable", 0),
+        swap_total=values.get("SwapTotal", 0),
+        swap_free=values.get("SwapFree", 0),
+    )
+
+
+def read_int_file(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def read_gpu_stats(drm_root: Path = Path("/sys/class/drm")) -> list[GpuCard]:
+    cards: list[GpuCard] = []
+    seen_devices: set[str] = set()
+    for card_dir in sorted(drm_root.glob("card[0-9]*")):
+        device_dir = card_dir / "device"
+        gtt_total_path = device_dir / "mem_info_gtt_total"
+        if not gtt_total_path.is_file():
+            continue
+        real_dev = os.path.realpath(device_dir)
+        if real_dev in seen_devices:
+            continue
+        seen_devices.add(real_dev)
+        cards.append(
+            GpuCard(
+                name=card_dir.name,
+                vram_total=read_int_file(device_dir / "mem_info_vram_total"),
+                vram_used=read_int_file(device_dir / "mem_info_vram_used"),
+                gtt_total=read_int_file(gtt_total_path),
+                gtt_used=read_int_file(device_dir / "mem_info_gtt_used"),
+            )
+        )
+    return cards
+
+
+def classify_cgroup(cgroup_path: str) -> Tier:
+    path = cgroup_path.strip()
+    if not path or path == "/" or path == "/init.scope" or path == "/system.slice" or path.startswith("/system.slice/"):
+        return Tier.PROTECTED
+    if path == "/machine.slice" or path.startswith("/machine.slice/"):
+        return Tier.TIER1
+
+    parts = [part for part in path.split("/") if part]
+    user_svc_idx = next((idx for idx, part in enumerate(parts) if part.startswith("user@") and part.endswith(".service")), None)
+    if user_svc_idx is None:
+        return Tier.PROTECTED
+
+    subparts = parts[user_svc_idx + 1 :]
+    if not subparts:
+        return Tier.PROTECTED
+
+    top = subparts[0]
+    if top in ("session.slice", "init.scope", "uresourced.service"):
+        return Tier.PROTECTED
+
+    if top == "app.slice":
+        if len(subparts) < 2:
+            return Tier.PROTECTED
+        child = subparts[1]
+        if child == "app-graphical.slice":
+            return Tier.TIER2
+        if child in PROTECTED_APP_SERVICES or child.startswith("dbus-:"):
+            return Tier.PROTECTED
+        return Tier.TIER1
+
+    return Tier.TIER1
+
+
+def read_process_cgroup(proc_root: Path, pid: int) -> str:
+    try:
+        text = (proc_root / str(pid) / "cgroup").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            return line[3:]
+    return ""
+
+
+def read_process_rss(proc_root: Path, pid: int) -> int:
+    try:
+        text = (proc_root / str(pid) / "status").read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    for line in text.splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                return int(parts[1]) * 1024
+    return 0
+
+
+def read_process_drm_bytes(proc_root: Path, pid: int) -> tuple[int, int]:
+    fdinfo_dir = proc_root / str(pid) / "fdinfo"
+    try:
+        entries = os.listdir(fdinfo_dir)
+    except OSError:
+        return 0, 0
+
+    clients: dict[tuple[str, str], tuple[int, int]] = {}
+    for entry in entries:
+        try:
+            text = (fdinfo_dir / entry).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "drm-client-id:" not in text:
+            continue
+        pdev = ""
+        client_id = ""
+        vram = 0
+        gtt = 0
+        for line in text.splitlines():
+            if line.startswith("drm-pdev:"):
+                pdev = line.split(":", 1)[1].strip()
+            elif line.startswith("drm-client-id:"):
+                client_id = line.split(":", 1)[1].strip()
+            elif line.startswith("drm-memory-vram:") or (vram == 0 and line.startswith("drm-total-vram:")):
+                parts = line.split()
+                if len(parts) >= 2:
+                    vram = max(vram, parse_size_tokens(parts[1], parts[2] if len(parts) > 2 else ""))
+            elif line.startswith("drm-memory-gtt:") or (gtt == 0 and line.startswith("drm-total-gtt:")):
+                parts = line.split()
+                if len(parts) >= 2:
+                    gtt = max(gtt, parse_size_tokens(parts[1], parts[2] if len(parts) > 2 else ""))
+        if client_id:
+            key = (pdev, client_id)
+            prev_vram, prev_gtt = clients.get(key, (0, 0))
+            clients[key] = (max(prev_vram, vram), max(prev_gtt, gtt))
+
+    total_vram = sum(v for v, _ in clients.values())
+    total_gtt = sum(g for _, g in clients.values())
+    return total_vram, total_gtt
+
+
+def evaluate_pressure(mem: MemInfo, cards: list[GpuCard]) -> PressureEvent | None:
+    if mem.total <= 0:
+        return None
+
+    combined_gtt_cap = min(int(mem.total * 0.20), 6 * GIB)
+    combined_avail_floor = max(3584 * MIB, int(mem.total * 0.14))
+
+    for card in cards:
+        if card.gtt_total < 512 * MIB:
+            continue
+        tier2_gtt = max(card.gtt_total - 512 * MIB, int(card.gtt_total * 0.90))
+        tier1_gtt = max(card.gtt_total // 2, min(int(card.gtt_total * 0.75), card.gtt_total - 1536 * MIB))
+        if card.gtt_used >= tier2_gtt:
+            return PressureEvent(
+                kind="gtt",
+                allow_tier2=True,
+                summary=f"{card.name} GTT critical {card.gtt_used // MIB}/{card.gtt_total // MIB} MiB, MemAvailable {mem.available // MIB} MiB",
+            )
+        if card.gtt_used >= tier1_gtt:
+            return PressureEvent(
+                kind="gtt",
+                allow_tier2=False,
+                summary=f"{card.name} GTT high {card.gtt_used // MIB}/{card.gtt_total // MIB} MiB, MemAvailable {mem.available // MIB} MiB",
+            )
+        if card.gtt_used >= combined_gtt_cap and mem.available < combined_avail_floor:
+            return PressureEvent(
+                kind="gtt",
+                allow_tier2=False,
+                summary=f"{card.name} GTT+RAM squeeze {card.gtt_used // MIB} MiB GTT, MemAvailable {mem.available // MIB} MiB",
+            )
+
+    tier2_avail = max(1280 * MIB, int(mem.total * 0.05))
+    tier1_avail = max(2560 * MIB, int(mem.total * 0.10))
+    swap_squeezed = (
+        mem.swap_total > 0
+        and mem.swap_free < int(mem.swap_total * 0.20)
+        and mem.available < max(4096 * MIB, int(mem.total * 0.15))
+    )
+
+    if mem.available < tier2_avail:
+        return PressureEvent(
+            kind="ram",
+            allow_tier2=True,
+            summary=f"MemAvailable critical {mem.available // MIB}/{mem.total // MIB} MiB",
+        )
+    if mem.available < tier1_avail or swap_squeezed:
+        return PressureEvent(
+            kind="ram",
+            allow_tier2=False,
+            summary=f"MemAvailable low {mem.available // MIB}/{mem.total // MIB} MiB, SwapFree {mem.swap_free // MIB}/{mem.swap_total // MIB} MiB",
+        )
+
+    for card in cards:
+        if card.vram_total < 4 * GIB:
+            continue
+        if card.vram_used >= card.vram_total - 768 * MIB and card.gtt_used >= min(card.gtt_total // 2, 2048 * MIB):
+            return PressureEvent(
+                kind="vram",
+                allow_tier2=False,
+                summary=f"{card.name} VRAM spill {card.vram_used // MIB}/{card.vram_total // MIB} MiB, GTT {card.gtt_used // MIB} MiB",
+            )
+
+    return None
+
+
+def scan_processes(proc_root: Path, self_pid: int) -> list[ProcSnapshot]:
+    snapshots: list[ProcSnapshot] = []
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return snapshots
+
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid <= 1 or pid == self_pid:
+            continue
+        cgroup = read_process_cgroup(proc_root, pid)
+        tier = classify_cgroup(cgroup)
+        if tier == Tier.PROTECTED:
+            continue
+        rss = read_process_rss(proc_root, pid)
+        vram, gtt = read_process_drm_bytes(proc_root, pid)
+        if rss == 0 and gtt == 0 and vram == 0:
+            continue
+        try:
+            comm = (proc_root / name / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            comm = "?"
+        snapshots.append(
+            ProcSnapshot(
+                pid=pid,
+                comm=comm,
+                cgroup=cgroup,
+                tier=tier,
+                rss_bytes=rss,
+                gtt_bytes=gtt,
+                vram_bytes=vram,
+            )
+        )
+    return snapshots
+
+
+def select_victim(event: PressureEvent, procs: list[ProcSnapshot]) -> ProcSnapshot | None:
+    def pick_from_tier(tier: Tier) -> ProcSnapshot | None:
+        candidates = [p for p in procs if p.tier == tier]
+        if not candidates:
+            return None
+        if event.kind == "gtt":
+            eligible = [p for p in candidates if p.gtt_bytes >= 64 * MIB]
+            if not eligible:
+                return None
+            return max(eligible, key=lambda p: (p.gtt_bytes, p.rss_bytes + p.gtt_bytes, p.pid))
+        if event.kind == "vram":
+            eligible = [p for p in candidates if p.vram_bytes + p.gtt_bytes >= 256 * MIB]
+            if not eligible:
+                return None
+            return max(eligible, key=lambda p: (p.vram_bytes + p.gtt_bytes, p.vram_bytes, p.pid))
+        eligible = [p for p in candidates if p.rss_bytes + p.gtt_bytes >= 128 * MIB]
+        if not eligible:
+            return None
+        return max(eligible, key=lambda p: (p.rss_bytes + p.gtt_bytes, p.gtt_bytes, p.rss_bytes, p.pid))
+
+    victim = pick_from_tier(Tier.TIER1)
+    if victim is not None:
+        return victim
+    if event.allow_tier2:
+        return pick_from_tier(Tier.TIER2)
+    return None
+
+
+def expand_cpu_list(spec: str) -> list[int]:
+    cpus: list[int] = []
+    for item in spec.strip().split(","):
+        if not item:
+            continue
+        if "-" in item:
+            start_str, end_str = item.split("-", 1)
+            cpus.extend(range(int(start_str), int(end_str) + 1))
+        else:
+            cpus.append(int(item))
+    return cpus
+
+
+def format_cpu_ranges(cpus: list[int]) -> str:
+    if not cpus:
+        return ""
+    ordered = sorted(set(cpus))
+    ranges: list[str] = []
+    start = prev = ordered[0]
+    for cpu in ordered[1:]:
+        if cpu == prev + 1:
+            prev = cpu
+            continue
+        ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+        start = prev = cpu
+    ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+    return ",".join(ranges)
+
+
+def compute_workload_cpus(cpu_root: Path = Path("/sys/devices/system/cpu")) -> str:
+    online_path = cpu_root / "online"
+    siblings_path = cpu_root / "cpu0/topology/thread_siblings_list"
+    if not online_path.is_file() or not siblings_path.is_file():
+        return ""
+    reserved = set(expand_cpu_list(siblings_path.read_text(encoding="utf-8")))
+    online = expand_cpu_list(online_path.read_text(encoding="utf-8"))
+    cores: set[str] = set()
+    allowed: list[int] = []
+    for cpu in online:
+        core_path = cpu_root / f"cpu{cpu}/topology/core_id"
+        if core_path.is_file():
+            cores.add(core_path.read_text(encoding="utf-8").strip())
+        if cpu not in reserved:
+            allowed.append(cpu)
+    if len(cores) < 4 or len(allowed) < 2:
+        return ""
+    return format_cpu_ranges(allowed)
+
+
+def read_dmem_capacities(cgroup_root: Path = Path("/sys/fs/cgroup")) -> dict[str, int]:
+    cap_path = cgroup_root / "dmem.capacity"
+    if not cap_path.is_file():
+        return {}
+    regions: dict[str, int] = {}
+    for line in cap_path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        region, cap_str = parts[0], parts[1]
+        if not region.startswith("drm/") or "/vram" not in region or not cap_str.isdigit():
+            continue
+        cap = int(cap_str)
+        if cap >= 4 * GIB:
+            regions[region] = cap
+    return regions
+
+
+def write_if_changed(path: Path, value: str) -> None:
+    try:
+        if path.read_text(encoding="utf-8").strip() == value.strip():
+            return
+    except OSError:
+        return
+    try:
+        path.write_text(value + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def write_dmem_limit(path: Path, region: str, limit_bytes: int) -> None:
+    target = f"{region} {limit_bytes}"
+    try:
+        if target in path.read_text(encoding="utf-8").splitlines():
+            return
+    except OSError:
+        return
+    try:
+        path.write_text(target + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def adjust_cgroup_oom_scores(cgroup_dir: Path, proc_root: Path, target_adj: int, minimum_only: bool) -> None:
+    for root, _, files in os.walk(cgroup_dir):
+        if "cgroup.procs" not in files:
+            continue
+        procs_path = Path(root) / "cgroup.procs"
+        try:
+            pids = procs_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for pid_str in pids:
+            if not pid_str.isdigit():
+                continue
+            adj_path = proc_root / pid_str / "oom_score_adj"
+            try:
+                current = int(adj_path.read_text(encoding="utf-8").strip())
+                if minimum_only:
+                    if current >= target_adj:
+                        continue
+                else:
+                    if current <= target_adj:
+                        continue
+                adj_path.write_text(f"{target_adj}\n", encoding="utf-8")
+            except (OSError, ValueError):
+                continue
+
+
+def enforce_housekeeping(
+    proc_root: Path,
+    cgroup_root: Path,
+    workload_cpus: str,
+    dmem_regions: dict[str, int],
+    mem_total: int,
+) -> None:
+    user_root = cgroup_root / "user.slice"
+    if not user_root.is_dir():
+        return
+
+    rogue_high = align_mib(int(mem_total * 0.40))
+    rogue_max = align_mib(int(mem_total * 0.50))
+    rogue_swap = align_mib(int(mem_total * 0.15))
+
+    for user_slice in user_root.glob("user-*.slice"):
+        uid_str = user_slice.name.removeprefix("user-").removesuffix(".slice")
+        if not uid_str.isdigit() or int(uid_str) < 1000:
+            continue
+        user_svc = user_slice / f"user@{uid_str}.service"
+        if not user_svc.is_dir():
+            continue
+
+        session_dir = user_svc / "session.slice"
+        if session_dir.is_dir():
+            adjust_cgroup_oom_scores(session_dir, proc_root, SESSION_OOM_SCORE_ADJ, minimum_only=False)
+
+        for workload_rel in ("user.slice", "background.slice", "app.slice/flatpak-session-helper.service", "app.slice/app-t3code.slice"):
+            workload_dir = user_svc / workload_rel
+            if workload_dir.is_dir():
+                adjust_cgroup_oom_scores(workload_dir, proc_root, WORKLOAD_OOM_SCORE_ADJ, minimum_only=True)
+
+        for entry in user_svc.iterdir():
+            if not entry.is_dir() or entry.name in KNOWN_USER_TOP_ENTRIES:
+                continue
+            if workload_cpus:
+                write_if_changed(entry / "cpuset.cpus", workload_cpus)
+            if mem_total > 0:
+                write_if_changed(entry / "memory.high", str(rogue_high))
+                write_if_changed(entry / "memory.max", str(rogue_max))
+                write_if_changed(entry / "memory.swap.max", str(rogue_swap))
+            for region, cap in dmem_regions.items():
+                write_dmem_limit(entry / "dmem.max", region, align_mib(cap * 75 // 100))
+            adjust_cgroup_oom_scores(entry, proc_root, WORKLOAD_OOM_SCORE_ADJ, minimum_only=True)
+
+
+def run_daemon() -> None:
+    proc_root = Path("/proc")
+    drm_root = Path("/sys/class/drm")
+    cgroup_root = Path("/sys/fs/cgroup")
+    self_pid = os.getpid()
+    workload_cpus = compute_workload_cpus()
+    dmem_regions = read_dmem_capacities(cgroup_root)
+    last_housekeeping = 0.0
+
+    print(
+        f"dotfiles-resource-guard started (pid={self_pid}, workload_cpus={workload_cpus or 'all'}, dmem_regions={len(dmem_regions)})",
+        flush=True,
+    )
+
+    while True:
+        now = time.monotonic()
+        mem = read_meminfo(proc_root)
+        cards = read_gpu_stats(drm_root)
+
+        if now - last_housekeeping >= HOUSEKEEPING_INTERVAL_SEC:
+            enforce_housekeeping(proc_root, cgroup_root, workload_cpus, dmem_regions, mem.total)
+            last_housekeeping = now
+
+        event = evaluate_pressure(mem, cards)
+        if event is None:
+            time.sleep(FAST_INTERVAL_SEC)
+            continue
+
+        procs = scan_processes(proc_root, self_pid)
+        victim = select_victim(event, procs)
+        if victim is None:
+            time.sleep(FAST_INTERVAL_SEC)
+            continue
+
+        try:
+            os.kill(victim.pid, signal.SIGKILL)
+            print(
+                f"KILLED pid={victim.pid} comm={victim.comm} tier={victim.tier.name} "
+                f"reason={event.kind} ({event.summary}) "
+                f"rss={victim.rss_bytes // MIB}MiB gtt={victim.gtt_bytes // MIB}MiB "
+                f"vram={victim.vram_bytes // MIB}MiB cgroup={victim.cgroup}",
+                flush=True,
+            )
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            print(f"FAILED to kill pid={victim.pid} comm={victim.comm}: {exc}", file=sys.stderr, flush=True)
+
+        time.sleep(RECOVERY_INTERVAL_SEC)
+
+
+if __name__ == "__main__":
+    run_daemon()

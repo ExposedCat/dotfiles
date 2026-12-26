@@ -1,0 +1,21 @@
+[Unit]
+Description=Protect OS and desktop session from GPU GTT/VRAM and RAM exhaustion
+After=local-fs.target systemd-oomd.service
+
+[Service]
+Type=simple
+Environment=LC_ALL=C
+ExecStart=/usr/bin/python3 -B /var/usrlocal/sbin/dotfiles-resource-guard
+Restart=always
+RestartSec=1s
+Nice=-20
+OOMScoreAdjust=-1000
+CPUWeight=10000
+IOWeight=10000
+IOSchedulingClass=realtime
+IOSchedulingPriority=0
+MemoryMin=32M
+MemoryLow=64M
+
+[Install]
+WantedBy=multi-user.target

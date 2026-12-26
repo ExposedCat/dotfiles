@@ -19,6 +19,7 @@ fi
 files=(
     "uresourced.conf:/etc/uresourced.conf:0644"
     "oomd.conf:/etc/systemd/oomd.conf.d/90-desktop-responsiveness.conf:0644"
+    "zram-generator.conf:/etc/systemd/zram-generator.conf.d/90-desktop-responsiveness.conf:0644"
     "system-slice.conf:/etc/systemd/system/system.slice.d/90-desktop-priority.conf:0644"
     "user-manager-limits.conf:/etc/systemd/system/user@.service.d/90-desktop-priority.conf:0644"
     "user-session-slice.conf:/etc/systemd/user/session.slice.d/90-desktop-priority.conf:0644"
@@ -38,7 +39,23 @@ files=(
     "dotfiles-dmem-apply:/var/usrlocal/sbin/dotfiles-dmem-apply:0755"
     "dotfiles-dmem.service:/etc/systemd/system/dotfiles-dmem.service:0644"
     "dotfiles-dmem.timer:/etc/systemd/system/dotfiles-dmem.timer:0644"
+    "dotfiles-resource-guard:/var/usrlocal/sbin/dotfiles-resource-guard:0755"
+    "dotfiles-resource-guard.service:/etc/systemd/system/dotfiles-resource-guard.service:0644"
 )
+
+ttm_modprobe_conf=/etc/modprobe.d/90-desktop-responsiveness-ttm.conf
+
+target_ttm_pages() {
+    local mem_kib pages min_pages max_pages
+    mem_kib=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)
+    pages=$(( (mem_kib / 4) * 20 / 100 ))
+    min_pages=$(( 4 * 1024 * 256 ))
+    max_pages=$(( 8 * 1024 * 256 ))
+    (( pages < min_pages )) && pages=$min_pages
+    (( pages > max_pages )) && pages=$max_pages
+    pages=$(( (pages / 256) * 256 ))
+    printf '%s\n' "$pages"
+}
 
 case $1 in
     dump)
@@ -72,6 +89,20 @@ case $1 in
         systemctl is-active --quiet systemd-oomd.service
         systemctl is-enabled --quiet dotfiles-iocost.service
         systemctl is-active --quiet dotfiles-iocost.service
+        systemctl is-enabled --quiet dotfiles-resource-guard.service
+        systemctl is-active --quiet dotfiles-resource-guard.service
+        ttm_pages=$(target_ttm_pages)
+        expected_ttm="options ttm pages_limit=${ttm_pages}"
+        [[ -r $ttm_modprobe_conf && $(< "$ttm_modprobe_conf") == "$expected_ttm" ]] || {
+            echo "TTM modprobe limit differs: $ttm_modprobe_conf" >&2
+            exit 1
+        }
+        if command -v rpm-ostree >/dev/null && [[ -e /run/ostree-booted ]]; then
+            rpm-ostree kargs | grep -qw "ttm.pages_limit=${ttm_pages}" || {
+                echo "Missing kernel argument: ttm.pages_limit=${ttm_pages}" >&2
+                exit 1
+            }
+        fi
         if [[ -r /sys/fs/cgroup/dmem.capacity ]]; then
             systemctl is-enabled --quiet dotfiles-dmem.service
             systemctl is-enabled --quiet dotfiles-dmem.timer
@@ -148,16 +179,37 @@ for entry in "${files[@]}"; do
         installed+=("$target")
     fi
 done
+ttm_pages=$(target_ttm_pages)
+expected_ttm="options ttm pages_limit=${ttm_pages}"
+if [[ ! -r $ttm_modprobe_conf || $(< "$ttm_modprobe_conf") != "$expected_ttm" ]]; then
+    install -d -m 0755 "$(dirname "$ttm_modprobe_conf")"
+    printf '%s\n' "$expected_ttm" > "$ttm_modprobe_conf"
+    chmod 0644 "$ttm_modprobe_conf"
+    installed+=("$ttm_modprobe_conf")
+fi
+
 if (( ${#installed[@]} )) && command -v restorecon >/dev/null; then
     restorecon "${installed[@]}"
+fi
+
+if command -v rpm-ostree >/dev/null && [[ -e /run/ostree-booted ]]; then
+    current_kargs=$(rpm-ostree kargs)
+    if ! grep -qw "ttm.pages_limit=${ttm_pages}" <<< "$current_kargs"; then
+        if grep -q 'ttm\.pages_limit=' <<< "$current_kargs"; then
+            rpm-ostree kargs --replace="ttm.pages_limit=${ttm_pages}" >/dev/null
+        else
+            rpm-ostree kargs --append-if-missing="ttm.pages_limit=${ttm_pages}" >/dev/null
+        fi
+    fi
 fi
 
 sysctl --load=/etc/sysctl.d/90-desktop-responsiveness.conf >/dev/null
 systemctl daemon-reload
 systemctl restart systemd-oomd.service
-systemctl enable dotfiles-iocost.service dotfiles-dmem.service dotfiles-dmem.timer
+systemctl enable dotfiles-iocost.service dotfiles-dmem.service dotfiles-dmem.timer dotfiles-resource-guard.service
 systemctl restart dotfiles-iocost.service
 systemctl restart uresourced.service
+systemctl restart dotfiles-resource-guard.service
 
 apply_cgroup_prio() {
     local cgroup_path=$1 nice_val=$2 io_prio=${3:-}
@@ -210,4 +262,4 @@ if [[ -r /sys/fs/cgroup/dmem.capacity ]]; then
     systemctl restart dotfiles-dmem.timer
 fi
 
-echo 'Desktop responsiveness limits, priorities, CPU/VRAM reservations, io.cost, oomd, and sysctl installed.'
+echo 'Desktop responsiveness limits, priorities, CPU/VRAM/GTT protection, resource guard, zram, io.cost, oomd, and sysctl installed.'
