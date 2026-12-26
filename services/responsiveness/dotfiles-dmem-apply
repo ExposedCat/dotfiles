@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cg_root=/sys/fs/cgroup
+capacity_file=$cg_root/dmem.capacity
+[[ -r $capacity_file ]] || exit 0
+
+enable_dmem() {
+    local dir=$1
+    [[ -w $dir/cgroup.subtree_control ]] || return 0
+    if ! grep -qw dmem "$dir/cgroup.subtree_control" 2>/dev/null; then
+        printf '+dmem\n' > "$dir/cgroup.subtree_control" 2>/dev/null || true
+    fi
+}
+
+write_dmem() {
+    local file=$1 region=$2 bytes=$3
+    [[ -w $file ]] || return 0
+    if grep -qxF "$region $bytes" "$file" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s %s\n' "$region" "$bytes" > "$file" 2>/dev/null || true
+}
+
+align_mib() {
+    local bytes=$1
+    printf '%s\n' $(( (bytes / 1048576) * 1048576 ))
+}
+
+declare -A regions=()
+while read -r region cap _; do
+    [[ $region == drm/*/vram* ]] || continue
+    [[ $cap =~ ^[0-9]+$ ]] || continue
+    (( cap >= 4294967296 )) || continue
+    regions[$region]=$cap
+done < "$capacity_file"
+
+(( ${#regions[@]} > 0 )) || exit 0
+
+enable_dmem "$cg_root"
+enable_dmem "$cg_root/user.slice"
+
+for region in "${!regions[@]}"; do
+    cap=${regions[$region]}
+    user_min=$(align_mib $(( cap * 18 / 100 )))
+    user_low=$(align_mib $(( cap * 24 / 100 )))
+    session_min=$(align_mib $(( cap * 9 / 100 )))
+    session_low=$(align_mib $(( cap * 12 / 100 )))
+    gui_min=$(align_mib $(( cap * 9 / 100 )))
+    gui_low=$(align_mib $(( cap * 12 / 100 )))
+    workload_max=$(align_mib $(( cap * 80 / 100 )))
+
+    write_dmem "$cg_root/user.slice/dmem.min" "$region" "$user_min"
+    write_dmem "$cg_root/user.slice/dmem.low" "$region" "$user_low"
+
+    for user_slice in "$cg_root"/user.slice/user-*.slice; do
+        [[ -d $user_slice ]] || continue
+        uid=${user_slice##*/user-}
+        uid=${uid%.slice}
+        [[ $uid =~ ^[0-9]+$ ]] || continue
+        (( uid >= 1000 )) || continue
+
+        enable_dmem "$user_slice"
+        write_dmem "$user_slice/dmem.min" "$region" "$user_min"
+        write_dmem "$user_slice/dmem.low" "$region" "$user_low"
+
+        user_svc="$user_slice/user@${uid}.service"
+        [[ -d $user_svc ]] || continue
+        enable_dmem "$user_svc"
+        write_dmem "$user_svc/dmem.min" "$region" "$user_min"
+        write_dmem "$user_svc/dmem.low" "$region" "$user_low"
+
+        if [[ -d $user_svc/session.slice ]]; then
+            write_dmem "$user_svc/session.slice/dmem.min" "$region" "$session_min"
+            write_dmem "$user_svc/session.slice/dmem.low" "$region" "$session_low"
+        fi
+
+        if [[ -d $user_svc/app.slice ]]; then
+            enable_dmem "$user_svc/app.slice"
+            write_dmem "$user_svc/app.slice/dmem.min" "$region" "$gui_min"
+            write_dmem "$user_svc/app.slice/dmem.low" "$region" "$gui_low"
+            if [[ -d $user_svc/app.slice/app-graphical.slice ]]; then
+                write_dmem "$user_svc/app.slice/app-graphical.slice/dmem.min" "$region" "$gui_min"
+                write_dmem "$user_svc/app.slice/app-graphical.slice/dmem.low" "$region" "$gui_low"
+            fi
+            if [[ -d $user_svc/app.slice/flatpak-session-helper.service ]]; then
+                write_dmem "$user_svc/app.slice/flatpak-session-helper.service/dmem.max" "$region" "$workload_max"
+            fi
+            if [[ -d $user_svc/app.slice/app-t3code.slice ]]; then
+                write_dmem "$user_svc/app.slice/app-t3code.slice/dmem.max" "$region" "$workload_max"
+            fi
+        fi
+
+        if [[ -d $user_svc/user.slice ]]; then
+            write_dmem "$user_svc/user.slice/dmem.max" "$region" "$workload_max"
+        fi
+    done
+done

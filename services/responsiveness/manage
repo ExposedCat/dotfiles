@@ -18,18 +18,26 @@ fi
 
 files=(
     "uresourced.conf:/etc/uresourced.conf:0644"
+    "oomd.conf:/etc/systemd/oomd.conf.d/90-desktop-responsiveness.conf:0644"
     "system-slice.conf:/etc/systemd/system/system.slice.d/90-desktop-priority.conf:0644"
     "user-manager-limits.conf:/etc/systemd/system/user@.service.d/90-desktop-priority.conf:0644"
     "user-session-slice.conf:/etc/systemd/user/session.slice.d/90-desktop-priority.conf:0644"
     "user-wayland-wm.conf:/etc/systemd/user/wayland-wm@.service.d/90-desktop-priority.conf:0644"
     "user-shell.conf:/etc/systemd/user/dotfiles-hyprland-shell.service.d/90-desktop-priority.conf:0644"
     "user-dbus.conf:/etc/systemd/user/dbus-broker.service.d/90-desktop-priority.conf:0644"
+    "user-app-slice.conf:/etc/systemd/user/app.slice.d/90-desktop-priority.conf:0644"
     "user-app-graphical-slice.conf:/etc/systemd/user/app-graphical.slice.d/90-desktop-priority.conf:0644"
+    "user-flatpak-session-helper.conf:/etc/systemd/user/flatpak-session-helper.service.d/90-desktop-priority.conf:0644"
     "user-containers-slice.conf:/etc/systemd/user/user.slice.d/90-desktop-priority.conf:0644"
+    "user-t3code-slice.conf:/etc/systemd/user/app-t3code.slice.d/90-desktop-priority.conf:0644"
     "user-background-slice.conf:/etc/systemd/user/background.slice.d/90-desktop-priority.conf:0644"
+    "user-workload-cpus-generator:/etc/systemd/user-generators/90-dotfiles-workload-cpus:0755"
     "90-desktop-responsiveness.conf:/etc/sysctl.d/90-desktop-responsiveness.conf:0644"
     "dotfiles-iocost-apply:/var/usrlocal/sbin/dotfiles-iocost-apply:0755"
     "dotfiles-iocost.service:/etc/systemd/system/dotfiles-iocost.service:0644"
+    "dotfiles-dmem-apply:/var/usrlocal/sbin/dotfiles-dmem-apply:0755"
+    "dotfiles-dmem.service:/etc/systemd/system/dotfiles-dmem.service:0644"
+    "dotfiles-dmem.timer:/etc/systemd/system/dotfiles-dmem.timer:0644"
 )
 
 case $1 in
@@ -54,9 +62,21 @@ case $1 in
                 exit 1
             }
         done
+        if compgen -G '/etc/systemd/system.control/user.slice.d/50-Memory*.conf' >/dev/null ||
+           compgen -G '/etc/systemd/system.control/user-*.slice.d/50-*.conf' >/dev/null ||
+           compgen -G '/etc/systemd/system.control/user@*.service.d/50-*.conf' >/dev/null; then
+            echo 'Stale uresourced persistent overrides exist under /etc/systemd/system.control.' >&2
+            exit 1
+        fi
         systemctl is-active --quiet uresourced.service
+        systemctl is-active --quiet systemd-oomd.service
         systemctl is-enabled --quiet dotfiles-iocost.service
         systemctl is-active --quiet dotfiles-iocost.service
+        if [[ -r /sys/fs/cgroup/dmem.capacity ]]; then
+            systemctl is-enabled --quiet dotfiles-dmem.service
+            systemctl is-enabled --quiet dotfiles-dmem.timer
+            systemctl is-active --quiet dotfiles-dmem.timer
+        fi
         [[ $(sysctl -n vm.page-cluster) == 0 ]]
         [[ $(sysctl -n vm.dirty_background_bytes) == 67108864 ]]
         [[ $(sysctl -n vm.dirty_bytes) == 268435456 ]]
@@ -65,6 +85,28 @@ case $1 in
         if [[ -r /sys/fs/cgroup/io.cost.qos ]]; then
             grep -q 'enable=1' /sys/fs/cgroup/io.cost.qos
         fi
+        while read -r uid _ _; do
+            [[ $uid =~ ^[0-9]+$ ]] || continue
+            (( uid >= 1000 )) || continue
+            user_cg="/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service"
+            [[ -d $user_cg ]] || continue
+            (( $(< "$user_cg/memory.min") > 0 )) || {
+                echo "Effective memory.min is 0 on $user_cg" >&2
+                exit 1
+            }
+            if [[ -r $user_cg/session.slice/memory.min ]]; then
+                (( $(< "$user_cg/session.slice/memory.min") > 0 )) || {
+                    echo "Effective memory.min is 0 on $user_cg/session.slice" >&2
+                    exit 1
+                }
+            fi
+            if [[ -r $user_cg/app.slice/app-graphical.slice/memory.min ]]; then
+                (( $(< "$user_cg/app.slice/app-graphical.slice/memory.min") > 0 )) || {
+                    echo "Effective memory.min is 0 on $user_cg/app.slice/app-graphical.slice" >&2
+                    exit 1
+                }
+            fi
+        done < <(loginctl list-users --no-legend 2>/dev/null || true)
         echo 'Desktop responsiveness configuration matches and is active.'
         exit 0
         ;;
@@ -78,11 +120,28 @@ if (( EUID != 0 )); then
     exec sudo bash "$script" install
 fi
 
+shopt -s nullglob
+for stale in \
+    /etc/systemd/system.control/user.slice.d/50-MemoryLow.conf \
+    /etc/systemd/system.control/user.slice.d/50-MemoryMin.conf \
+    /etc/systemd/system.control/user-*.slice.d/50-CPUWeight.conf \
+    /etc/systemd/system.control/user-*.slice.d/50-IOWeight.conf \
+    /etc/systemd/system.control/user-*.slice.d/50-MemoryLow.conf \
+    /etc/systemd/system.control/user-*.slice.d/50-MemoryMin.conf \
+    /etc/systemd/system.control/user@*.service.d/50-CPUWeight.conf \
+    /etc/systemd/system.control/user@*.service.d/50-IOWeight.conf \
+    /etc/systemd/system.control/user@*.service.d/50-MemoryLow.conf \
+    /etc/systemd/system.control/user@*.service.d/50-MemoryMin.conf; do
+    rm -f "$stale"
+    rmdir --ignore-fail-on-non-empty "$(dirname "$stale")" 2>/dev/null || true
+done
+shopt -u nullglob
+
 installed=()
 for entry in "${files[@]}"; do
     IFS=: read -r name target mode <<< "$entry"
     if ! cmp -s "$source_dir/$name" "$target"; then
-        if [[ -e $target ]]; then
+        if [[ -e $target && $target != */systemd/*-generators/* ]]; then
             cp -a "$target" "$target.before-responsiveness-$(date +%Y%m%d-%H%M%S-%N)"
         fi
         install -D -o root -g root -m "$mode" "$source_dir/$name" "$target"
@@ -95,7 +154,8 @@ fi
 
 sysctl --load=/etc/sysctl.d/90-desktop-responsiveness.conf >/dev/null
 systemctl daemon-reload
-systemctl enable dotfiles-iocost.service
+systemctl restart systemd-oomd.service
+systemctl enable dotfiles-iocost.service dotfiles-dmem.service dotfiles-dmem.timer
 systemctl restart dotfiles-iocost.service
 systemctl restart uresourced.service
 
@@ -115,6 +175,17 @@ apply_cgroup_prio() {
 while read -r uid user _; do
     [[ $uid =~ ^[0-9]+$ ]] || continue
     (( uid >= 1000 )) || continue
+    user_home=$(getent passwd "$user" | cut -d: -f6)
+    if [[ -n $user_home ]]; then
+        for stale_user in \
+            "$user_home/.config/systemd/user.control/flatpak-session-helper.service.d/50-CPUWeight.conf" \
+            "$user_home/.config/systemd/user.control/flatpak-session-helper.service.d/50-IOWeight.conf"; do
+            if [[ -e $stale_user ]]; then
+                rm -f "$stale_user"
+                rmdir --ignore-fail-on-non-empty "$(dirname "$stale_user")" 2>/dev/null || true
+            fi
+        done
+    fi
     mgr_pid=$(systemctl show --property=MainPID --value "user@${uid}.service" 2>/dev/null || true)
     if [[ $mgr_pid =~ ^[0-9]+$ ]] && (( mgr_pid > 0 )); then
         prlimit --pid "$mgr_pid" --nice=40:40 2>/dev/null || true
@@ -127,11 +198,16 @@ while read -r uid user _; do
         [[ -n $cg ]] && apply_cgroup_prio "$cg" -15 0
     done < <(systemctl --user -M "${user}@.host" list-units --type=service --state=running --no-legend 'wayland-wm@*.service' 2>/dev/null || true)
 
-    for pair in "dotfiles-hyprland-shell.service:-10:1" "dbus-broker.service:-10:"; do
+    for pair in "dotfiles-hyprland-shell.service:-10:1" "dbus-broker.service:-10:" "flatpak-session-helper.service:10:7"; do
         IFS=: read -r unit nice_val io_prio <<< "$pair"
         cg=$(systemctl --user -M "${user}@.host" show --property=ControlGroup --value "$unit" 2>/dev/null || true)
         [[ -n $cg ]] && apply_cgroup_prio "$cg" "$nice_val" "$io_prio"
     done
 done < <(loginctl list-users --no-legend 2>/dev/null || true)
 
-echo 'Desktop responsiveness limits, priorities, io.cost, and sysctl installed.'
+if [[ -r /sys/fs/cgroup/dmem.capacity ]]; then
+    systemctl start dotfiles-dmem.service
+    systemctl restart dotfiles-dmem.timer
+fi
+
+echo 'Desktop responsiveness limits, priorities, CPU/VRAM reservations, io.cost, oomd, and sysctl installed.'

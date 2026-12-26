@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+out_dir=${1:-}
+[[ -n $out_dir ]] || exit 0
+[[ -r /sys/devices/system/cpu/online && -r /sys/devices/system/cpu/cpu0/topology/thread_siblings_list ]] || exit 0
+
+expand_list() {
+    local list=$1 item start end cpu
+    IFS=, read -ra items <<< "$list"
+    for item in "${items[@]}"; do
+        if [[ $item == *-* ]]; then
+            start=${item%-*}
+            end=${item#*-}
+            for (( cpu = start; cpu <= end; cpu++ )); do
+                printf '%s\n' "$cpu"
+            done
+        elif [[ -n $item ]]; then
+            printf '%s\n' "$item"
+        fi
+    done
+}
+
+format_ranges() {
+    local -a cpus=("$@")
+    local count=${#cpus[@]}
+    (( count > 0 )) || return 0
+    local out="" start=${cpus[0]} prev=${cpus[0]} cur i
+    for (( i = 1; i < count; i++ )); do
+        cur=${cpus[i]}
+        if (( cur == prev + 1 )); then
+            prev=$cur
+            continue
+        fi
+        [[ -n $out ]] && out+=","
+        if (( start == prev )); then
+            out+="$start"
+        else
+            out+="${start}-${prev}"
+        fi
+        start=$cur
+        prev=$cur
+    done
+    [[ -n $out ]] && out+=","
+    if (( start == prev )); then
+        out+="$start"
+    else
+        out+="${start}-${prev}"
+    fi
+    printf '%s\n' "$out"
+}
+
+declare -A reserved=()
+while read -r cpu; do
+    [[ -n $cpu ]] && reserved[$cpu]=1
+done < <(expand_list "$(< /sys/devices/system/cpu/cpu0/topology/thread_siblings_list)")
+
+declare -A cores=()
+allowed=()
+while read -r cpu; do
+    [[ -n $cpu ]] || continue
+    if [[ -r /sys/devices/system/cpu/cpu${cpu}/topology/core_id ]]; then
+        cores["$(< "/sys/devices/system/cpu/cpu${cpu}/topology/core_id")"]=1
+    fi
+    if [[ -z ${reserved[$cpu]:-} ]]; then
+        allowed+=("$cpu")
+    fi
+done < <(expand_list "$(< /sys/devices/system/cpu/online)")
+
+(( ${#cores[@]} >= 4 && ${#allowed[@]} >= 2 )) || exit 0
+allowed_spec=$(format_ranges "${allowed[@]}")
+
+write_dropin() {
+    local unit=$1 section=$2
+    mkdir -p "$out_dir/${unit}.d"
+    printf '[%s]\nAllowedCPUs=%s\n' "$section" "$allowed_spec" > "$out_dir/${unit}.d/90-workload-cpus.conf"
+}
+
+write_dropin flatpak-session-helper.service Service
+write_dropin user.slice Slice
+write_dropin app-t3code.slice Slice
+write_dropin background.slice Slice

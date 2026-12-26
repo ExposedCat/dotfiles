@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply cgroup v2 dmem VRAM reservations and workload ceilings
+ConditionPathExists=/sys/fs/cgroup/dmem.capacity
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/var/usrlocal/sbin/dotfiles-dmem-apply
+
+[Install]
+WantedBy=multi-user.target

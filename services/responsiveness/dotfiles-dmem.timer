@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically ensure cgroup v2 dmem limits apply to new user slices
+ConditionPathExists=/sys/fs/cgroup/dmem.capacity
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
