@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell.Widgets
+import "CaptureGeometry.js" as Geometry
 
 // Each blur samples the complete earlier image. Ordinary annotations after it
 // stay sharp; earlier annotations are blurred along with the frozen desktop.
@@ -26,7 +27,7 @@ Item {
         const right = Math.min(width, blurX + blurWidth + 128), bottom = Math.min(height, blurY + blurHeight + 128);
         return Qt.rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
     }
-    readonly property real imageScale: controller && controller.data.outputs.length ? Math.max(...controller.data.outputs.map(o => o.scale)) : 1
+    readonly property real imageScale: controller && controller.data.outputs.length ? Math.max(...controller.data.outputs.map(o => Geometry.captureBox(o).scale || o.scale || 1)) : 1
     clip: true
     function repaint() { drawing.requestPaint(); if (before.item) before.item.repaint(); }
     onStrokesChanged: drawing.requestPaint()
@@ -42,8 +43,9 @@ Item {
                 model: root.controller ? root.controller.data.outputs : []
                 Item {
                     required property var modelData
-                    x: modelData.x - root.selection.x; y: modelData.y - root.selection.y
-                    width: modelData.width; height: modelData.height
+                    readonly property var box: Geometry.captureBox(modelData)
+                    x: box.x - root.selection.x; y: box.y - root.selection.y
+                    width: box.width; height: box.height
                     Image {
                         anchors.fill: parent
                         source: root.controller.includeCursor && modelData.cursor ? modelData.cursor : modelData.plain

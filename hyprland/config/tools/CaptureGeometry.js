@@ -1,9 +1,13 @@
 .pragma library
 
+function captureBox(output) {
+    return output && output.capture ? output.capture : output;
+}
 function bounds(outputs) {
-    const x = Math.min(...outputs.map(o => o.x)), y = Math.min(...outputs.map(o => o.y));
-    return {x: x, y: y, width: Math.max(...outputs.map(o => o.x + o.width)) - x,
-            height: Math.max(...outputs.map(o => o.y + o.height)) - y};
+    const boxes = outputs.map(captureBox);
+    const x = Math.min(...boxes.map(o => o.x)), y = Math.min(...boxes.map(o => o.y));
+    return {x: x, y: y, width: Math.max(...boxes.map(o => o.x + o.width)) - x,
+            height: Math.max(...boxes.map(o => o.y + o.height)) - y};
 }
 function intersect(a, b) {
     const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
@@ -16,11 +20,58 @@ function valid(rect) {
 function restore(rect, outputs) {
     if (!valid(rect)) return {x: 0, y: 0, width: 0, height: 0};
     const clipped = intersect(rect, bounds(outputs));
-    return valid(clipped) && outputs.some(o => valid(intersect(clipped, o))) ? clipped : {x: 0, y: 0, width: 0, height: 0};
+    return valid(clipped) && outputs.some(o => valid(intersect(clipped, captureBox(o)))) ? clipped : {x: 0, y: 0, width: 0, height: 0};
 }
 function local(rect, output) {
-    const clipped = intersect(rect, output);
-    return {x: clipped.x - output.x, y: clipped.y - output.y, width: clipped.width, height: clipped.height};
+    const box = captureBox(output);
+    const clipped = intersect(rect, box);
+    const sx = box.width > 0 ? output.width / box.width : 1;
+    const sy = box.height > 0 ? output.height / box.height : 1;
+    return {x: (clipped.x - box.x) * sx, y: (clipped.y - box.y) * sy, width: clipped.width * sx, height: clipped.height * sy};
+}
+function projectRect(rect, output) {
+    const box = captureBox(output);
+    const sx = box.width > 0 ? output.width / box.width : 1;
+    const sy = box.height > 0 ? output.height / box.height : 1;
+    return {x: (rect.x - box.x) * sx, y: (rect.y - box.y) * sy, width: rect.width * sx, height: rect.height * sy};
+}
+function toCapturePoint(localX, localY, output) {
+    const box = captureBox(output);
+    const sx = output.width > 0 ? box.width / output.width : 1;
+    const sy = output.height > 0 ? box.height / output.height : 1;
+    return {x: box.x + localX * sx, y: box.y + localY * sy};
+}
+function nearestOutput(lx, ly, outputs) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const o of outputs) {
+        if (lx >= o.x && lx < o.x + o.width && ly >= o.y && ly < o.y + o.height) {
+            return o;
+        }
+        const cx = Math.max(o.x, Math.min(o.x + o.width, lx));
+        const cy = Math.max(o.y, Math.min(o.y + o.height, ly));
+        const d = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy);
+        if (d < bestDist) {
+            bestDist = d;
+            best = o;
+        }
+    }
+    return best;
+}
+function logicalToCapturePoint(lx, ly, outputs) {
+    const best = nearestOutput(lx, ly, outputs);
+    if (!best) return {x: Math.round(lx), y: Math.round(ly)};
+    return toCapturePoint(Math.round(lx - best.x), Math.round(ly - best.y), best);
+}
+function exportScale(rect, outputs) {
+    let maxScale = 0;
+    for (const o of outputs) {
+        const box = captureBox(o);
+        if (valid(intersect(rect, box))) {
+            maxScale = Math.max(maxScale, box.scale || o.scale || 1);
+        }
+    }
+    return maxScale > 0 ? maxScale : 1;
 }
 
 function toolbar(rect, screenWidth, screenHeight, horizontal, vertical) {

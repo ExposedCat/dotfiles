@@ -1,6 +1,6 @@
 //! Join display recordings on VA-API surfaces; retain software recovery for unsupported devices.
 use crate::{
-    capture::{RecordingQuality, intersection},
+    capture::{RecordingQuality, capture_box, intersection},
     util::*,
 };
 use anyhow::{Context, Result, bail};
@@ -50,8 +50,9 @@ impl Plan {
         }
         let source_scale = clips
             .iter()
-            .map(|(_, o, _)| o["scale"].as_f64().unwrap_or(1.))
-            .fold(1., f64::max);
+            .map(|(_, o, _)| capture_box(o)["scale"].as_f64().unwrap_or(1.))
+            .fold(0., f64::max);
+        let source_scale = if source_scale > 0. { source_scale } else { 1. };
         let raw_width = (n(rect, "width") * source_scale).round_ties_even() as u64 / 2 * 2;
         let raw_height = (n(rect, "height") * source_scale).round_ties_even() as u64 / 2 * 2;
         let (width, height, scale) = match quality.capped_dimensions(raw_width, raw_height) {
@@ -87,16 +88,17 @@ impl Plan {
                 &path.to_string_lossy(),
             ])?;
             let stream = &metadata["streams"][0];
-            let part = intersection(rect, source);
-            let sx = n(stream, "width") / n(source, "width");
-            let sy = n(stream, "height") / n(source, "height");
-            let left = ((n(&part, "x") - n(source, "x")) * sx).round_ties_even();
-            let top = ((n(&part, "y") - n(source, "y")) * sy).round_ties_even();
+            let cap = capture_box(source);
+            let part = intersection(rect, cap);
+            let sx = n(stream, "width") / n(cap, "width");
+            let sy = n(stream, "height") / n(cap, "height");
+            let left = ((n(&part, "x") - n(cap, "x")) * sx).round_ties_even();
+            let top = ((n(&part, "y") - n(cap, "y")) * sy).round_ties_even();
             let width = n(stream, "width")
-                .min(((n(&part, "x") + n(&part, "width") - n(source, "x")) * sx).round_ties_even())
+                .min(((n(&part, "x") + n(&part, "width") - n(cap, "x")) * sx).round_ties_even())
                 - left;
             let height = n(stream, "height").min(
-                ((n(&part, "y") + n(&part, "height") - n(source, "y")) * sy).round_ties_even(),
+                ((n(&part, "y") + n(&part, "height") - n(cap, "y")) * sy).round_ties_even(),
             ) - top;
             let tw = (n(&part, "width") * scale).round_ties_even().max(1.);
             let th = (n(&part, "height") * scale).round_ties_even().max(1.);

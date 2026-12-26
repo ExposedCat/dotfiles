@@ -42,6 +42,10 @@ PanelWindow {
     readonly property bool video: controller.data.mode === "record"
     readonly property bool sharing: controller.sharing
     readonly property bool busy: controller.closePending || controller.recordPending || controller.exporting
+    readonly property var captureBox: Geometry.captureBox(display)
+    readonly property real captureToLocalX: captureBox.width > 0 ? display.width / captureBox.width : 1
+    readonly property real captureToLocalY: captureBox.height > 0 ? display.height / captureBox.height : 1
+    readonly property var projectedSelection: Geometry.projectRect(controller.selection, display)
     readonly property var localSelection: Geometry.local(controller.selection, display)
     readonly property bool intersects: localSelection.width > 0 && localSelection.height > 0
     readonly property color scrimColor: Qt.alpha("#141215", 0.62)
@@ -62,21 +66,18 @@ PanelWindow {
     function repaint() { selectionContent.repaint(); }
     function undo() { controller.undo(); }
     function insideSelection(x, y) {
-        const rect = controller.selection;
+        const rect = projectedSelection;
         return selected && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
     }
     readonly property int edgeTolerance: 10
-    function edgeAt(x, y) { return selected ? Geometry.edgeAt(controller.selection, x, y, edgeTolerance) : ""; }
+    function edgeAt(x, y) { return selected ? Geometry.edgeAt(projectedSelection, x, y, edgeTolerance) : ""; }
     function finish() {
         if (!selected || controller.exporting || controller.closePending || controller.recordPending || controller.dragging) return;
         if (textInput.visible) { textInput.commit(); return; }
         if (sharing) controller.shareRegion();
         else if (video) controller.beginRecording();
         else if (controller.canFastExport) controller.exportRegion();
-        else {
-            const outputs = controller.data.outputs.filter(o => Geometry.valid(Geometry.intersect(controller.selection, o)));
-            controller.exportImage(selectionContent, Math.max(...outputs.map(o => o.scale)));
-        }
+        else controller.exportImage(selectionContent, Geometry.exportScale(controller.selection, controller.data.outputs));
     }
     function command(event) {
         if (textInput.visible) return [Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter].includes(event.key);
@@ -221,11 +222,14 @@ PanelWindow {
         }
         Image { id: snapshot; anchors.fill: parent; source: display.plain; asynchronous: true; visible: !controller.includeCursor || !display.cursor; fillMode: Image.Stretch }
         Image { id: cursorSnapshot; anchors.fill: parent; source: display.cursor || ""; asynchronous: true; visible: controller.includeCursor && !!display.cursor; fillMode: Image.Stretch }
-        CaptureContent {
-            id: selectionContent
-            controller: window.controller
-            x: controller.selection.x - display.x; y: controller.selection.y - display.y
+        Item {
+            x: window.projectedSelection.x; y: window.projectedSelection.y
             visible: window.selected && (controller.strokes.length > 0 || controller.draft !== null || !controller.canFastExport)
+            transform: Scale { xScale: window.captureToLocalX; yScale: window.captureToLocalY }
+            CaptureContent {
+                id: selectionContent
+                controller: window.controller
+            }
         }
         Rectangle { width: scene.width; height: window.intersects ? window.localSelection.y : scene.height; color: window.scrimColor }
         Rectangle { visible: window.intersects; x: 0; y: window.localSelection.y; width: window.localSelection.x; height: window.localSelection.height; color: window.scrimColor }
@@ -234,10 +238,10 @@ PanelWindow {
 
         Rectangle {
             visible: window.selected
-            x: controller.selection.x - display.x - 1
-            y: controller.selection.y - display.y - 1
-            width: controller.selection.width + 2
-            height: controller.selection.height + 2
+            x: window.projectedSelection.x - 1
+            y: window.projectedSelection.y - 1
+            width: window.projectedSelection.width + 2
+            height: window.projectedSelection.height + 2
             color: "transparent"
             border.color: window.modeAccent
             border.width: 2
@@ -248,7 +252,7 @@ PanelWindow {
             model: window.selected && !(controller.dragging && pointer.dragMode !== "resize") ? ["top", "bottom", "left", "right"] : []
             Rectangle {
                 required property string modelData
-                readonly property var rect: controller.selection
+                readonly property var rect: window.projectedSelection
                 readonly property bool horizontal: modelData === "top" || modelData === "bottom"
                 readonly property real span: Math.min(34, Math.max(10, Math.floor((horizontal ? rect.width : rect.height) * 0.42)))
                 readonly property bool active: pointer.activeEdge === modelData
@@ -262,8 +266,8 @@ PanelWindow {
                 scale: active ? 1.18 : 1
                 Behavior on color { ColorAnimation { duration: 130 } }
                 Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
-                x: (modelData === "left" ? rect.x : modelData === "right" ? rect.x + rect.width : rect.x + rect.width / 2) - display.x - width / 2
-                y: (modelData === "top" ? rect.y : modelData === "bottom" ? rect.y + rect.height : rect.y + rect.height / 2) - display.y - height / 2
+                x: (modelData === "left" ? rect.x : modelData === "right" ? rect.x + rect.width : rect.x + rect.width / 2) - width / 2
+                y: (modelData === "top" ? rect.y : modelData === "bottom" ? rect.y + rect.height : rect.y + rect.height / 2) - height / 2
             }
         }
 
@@ -271,12 +275,13 @@ PanelWindow {
             id: sizeBadge
             objectName: "captureSizeBadge"
             enabled: false
+            readonly property real outputScale: Geometry.exportScale(controller.selection, controller.data.outputs)
             readonly property int reportedWidth: window.video
-                ? Math.floor(controller.selection.width / 2) * 2
-                : Math.round(controller.selection.width)
+                ? Math.floor((controller.selection.width * outputScale) / 2) * 2
+                : Math.round(controller.selection.width * outputScale)
             readonly property int reportedHeight: window.video
-                ? Math.floor(controller.selection.height / 2) * 2
-                : Math.round(controller.selection.height)
+                ? Math.floor((controller.selection.height * outputScale) / 2) * 2
+                : Math.round(controller.selection.height * outputScale)
             readonly property bool canPlaceTop: window.localSelection.y >= height + 18
                 && !(toolbar.visible && toolbar.placement.side === "top"
                     && badgeLeft < toolbar.x + toolbar.width + 8 && badgeLeft + width > toolbar.x - 8)
@@ -358,18 +363,17 @@ PanelWindow {
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             preventStealing: true
             hoverEnabled: true
-            readonly property string hoveredEdge: containsMouse && !dragMode ? window.edgeAt(display.x + mouseX, display.y + mouseY) : ""
+            readonly property string hoveredEdge: containsMouse && !dragMode ? window.edgeAt(mouseX, mouseY) : ""
             readonly property string activeEdge: dragMode === "resize" ? resizeEdge : hoveredEdge
             // While a button is held, show the running gesture; otherwise preview
             // what a press at this spot would start.
             cursorShape: {
-                const x = display.x + mouseX, y = display.y + mouseY;
-                const edge = dragMode ? resizeEdge : window.edgeAt(x, y);
+                const edge = dragMode ? resizeEdge : window.edgeAt(mouseX, mouseY);
                 if (edge) return edge === "left" || edge === "right" ? Qt.SizeHorCursor : Qt.SizeVerCursor;
                 if (dragMode === "move") return Qt.ClosedHandCursor;
                 if (dragMode === "text") return Qt.IBeamCursor;
                 if (dragMode) return Qt.CrossCursor;
-                if (window.insideSelection(x, y)) return !window.tool ? Qt.OpenHandCursor : window.tool === "text" ? Qt.IBeamCursor : Qt.CrossCursor;
+                if (window.insideSelection(mouseX, mouseY)) return !window.tool ? Qt.OpenHandCursor : window.tool === "text" ? Qt.IBeamCursor : Qt.CrossCursor;
                 return Qt.CrossCursor;
             }
             property real startX: 0
@@ -379,8 +383,9 @@ PanelWindow {
             property var startSelection: null
             function point(mouse) {
                 const bounds = controller.desktopBounds;
-                return {x: Math.round(Math.max(bounds.x, Math.min(bounds.x + bounds.width, display.x + mouse.x))),
-                        y: Math.round(Math.max(bounds.y, Math.min(bounds.y + bounds.height, display.y + mouse.y)))};
+                const raw = Geometry.logicalToCapturePoint(display.x + mouse.x, display.y + mouse.y, controller.data.outputs);
+                return {x: Math.max(bounds.x, Math.min(bounds.x + bounds.width, raw.x)),
+                        y: Math.max(bounds.y, Math.min(bounds.y + bounds.height, raw.y))};
             }
             function move(mouse) {
                 const p = point(mouse);
@@ -403,18 +408,19 @@ PanelWindow {
                 const p = point(mouse); startX = p.x; startY = p.y;
                 // Keep exclusive keyboard focus stable during a geometry drag:
                 // changing it mid-press can cancel Wayland's pointer grab.
-                const editingText = window.tool === "text" && mouse.button === Qt.LeftButton && window.insideSelection(p.x, p.y);
+                const inside = window.insideSelection(mouse.x, mouse.y);
+                const editingText = window.tool === "text" && mouse.button === Qt.LeftButton && inside;
                 if (!editingText && textInput.visible) {
                     textInput.visible = false;
                     if (window.current) scene.forceActiveFocus();
                 }
-                if (window.tool === "text" && mouse.button === Qt.LeftButton && window.insideSelection(p.x, p.y)) controller.current = display.name;
+                if (editingText) controller.current = display.name;
                 startSelection = Object.assign({}, controller.selection);
-                resizeEdge = mouse.button === Qt.LeftButton ? window.edgeAt(p.x, p.y) : "";
+                resizeEdge = mouse.button === Qt.LeftButton ? window.edgeAt(mouse.x, mouse.y) : "";
                 if (resizeEdge) {
                     dragMode = "resize";
                     textInput.visible = false;
-                } else if (mouse.button === Qt.RightButton || !window.insideSelection(p.x, p.y)) {
+                } else if (mouse.button === Qt.RightButton || !inside) {
                     dragMode = "select";
                     textInput.visible = false;
                     controller.selection = {x: p.x, y: p.y, width: 0, height: 0};
@@ -435,7 +441,7 @@ PanelWindow {
                 move(mouse);
                 if (controller.draft) { controller.strokes = controller.strokes.concat([controller.draft]); controller.draft = null; }
                 if (dragMode !== "text") {
-                    const p = point(mouse), output = controller.data.outputs.find(o => p.x >= o.x && p.x < o.x + o.width && p.y >= o.y && p.y < o.y + o.height);
+                    const output = Geometry.nearestOutput(display.x + mouse.x, display.y + mouse.y, controller.data.outputs);
                     if (output) controller.current = output.name;
                 }
                 if (dragMode === "select" || dragMode === "move" || dragMode === "resize") controller.remember();
@@ -484,7 +490,10 @@ PanelWindow {
                 }
             }
             function commit() {
-                if (text.length) controller.strokes = controller.strokes.concat([{type: "text", x: display.x + x + leftPadding, y: display.y + y + topPadding, text: text, color: window.ink.toString()}]);
+                if (text.length) {
+                    const p = Geometry.toCapturePoint(x + leftPadding, y + topPadding, display);
+                    controller.strokes = controller.strokes.concat([{type: "text", x: p.x, y: p.y, text: text, color: window.ink.toString()}]);
+                }
                 visible = false; scene.forceActiveFocus();
             }
             onAccepted: commit()

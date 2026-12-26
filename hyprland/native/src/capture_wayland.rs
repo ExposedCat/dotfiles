@@ -312,6 +312,15 @@ impl Drop for ShmSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct MonitorSpec {
     pub name: String,
@@ -319,9 +328,185 @@ pub struct MonitorSpec {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    pub physical_width: f64,
+    pub physical_height: f64,
     pub scale: f64,
     pub transform: u64,
     pub focused: bool,
+    pub capture: CaptureRect,
+}
+
+impl MonitorSpec {
+    pub fn identity_capture(&self) -> CaptureRect {
+        CaptureRect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            scale: self.scale,
+        }
+    }
+}
+
+fn align_along_axis(
+    a_pos: f64,
+    a_len: f64,
+    a_cpos: f64,
+    a_clen: f64,
+    b_pos: f64,
+    b_len: f64,
+    b_clen: f64,
+    a_factor: f64,
+) -> f64 {
+    let span_diff = a_len - b_len;
+    if span_diff.abs() > 1.0 {
+        let t = (b_pos - a_pos) / span_diff;
+        if (-1e-3..=1.001).contains(&t) {
+            return (a_cpos + t.clamp(0.0, 1.0) * (a_clen - b_clen)).round();
+        }
+    }
+    let delta_center = (b_pos + b_len * 0.5) - (a_pos + a_len * 0.5);
+    (a_cpos + a_clen * 0.5 + delta_center * a_factor - b_clen * 0.5).round()
+}
+
+pub fn apply_capture_layout(monitors: &mut [MonitorSpec]) {
+    for m in monitors.iter_mut() {
+        m.capture = m.identity_capture();
+    }
+    if monitors.len() < 2 {
+        return;
+    }
+    if monitors.iter().any(|m| {
+        m.physical_width <= 0.0
+            || m.physical_height <= 0.0
+            || m.width <= 0.0
+            || m.height <= 0.0
+    }) {
+        return;
+    }
+
+    let densities: Vec<f64> = monitors
+        .iter()
+        .map(|m| m.width.hypot(m.height) / m.physical_width.hypot(m.physical_height))
+        .collect();
+    let max_density = densities.iter().copied().fold(0.0f64, f64::max);
+    let min_density = densities.iter().copied().fold(f64::INFINITY, f64::min);
+    if min_density <= 0.0 || max_density / min_density < 1.02 {
+        return;
+    }
+
+    let factors: Vec<f64> = densities.iter().map(|&d| max_density / d).collect();
+    let sizes: Vec<(f64, f64, f64)> = monitors
+        .iter()
+        .zip(&factors)
+        .map(|(m, &f)| {
+            let cw = (m.width * f).round().max(1.0);
+            let ch = (m.height * f).round().max(1.0);
+            let cscale = (m.width * m.scale) / cw;
+            (cw, ch, cscale)
+        })
+        .collect();
+
+    let anchor = densities
+        .iter()
+        .enumerate()
+        .max_by(|&(ia, da), &(ib, db)| {
+            da.total_cmp(db).then_with(|| {
+                (monitors[ia].width * monitors[ia].height)
+                    .total_cmp(&(monitors[ib].width * monitors[ib].height))
+            })
+        })
+        .map(|(i, _)| i)
+        .unwrap();
+
+    let mut placed = vec![false; monitors.len()];
+    let mut positions = vec![(0.0f64, 0.0f64); monitors.len()];
+    placed[anchor] = true;
+
+    const EDGE_TOL: f64 = 2.0;
+    for _ in 1..monitors.len() {
+        let mut best_touch: Option<(usize, f64, f64, f64)> = None;
+        for (bi, b) in monitors.iter().enumerate() {
+            if placed[bi] {
+                continue;
+            }
+            for (ai, a) in monitors.iter().enumerate() {
+                if !placed[ai] {
+                    continue;
+                }
+                let (ax, ay) = positions[ai];
+                let (acw, ach, _) = sizes[ai];
+                let (bcw, bch, _) = sizes[bi];
+                let x_overlap = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let y_overlap = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                let candidate = if x_overlap > 0.0 && (b.y + b.height - a.y).abs() <= EDGE_TOL {
+                    let bx = align_along_axis(a.x, a.width, ax, acw, b.x, b.width, bcw, factors[ai]);
+                    Some((x_overlap, bx, ay - bch))
+                } else if x_overlap > 0.0 && (b.y - (a.y + a.height)).abs() <= EDGE_TOL {
+                    let bx = align_along_axis(a.x, a.width, ax, acw, b.x, b.width, bcw, factors[ai]);
+                    Some((x_overlap, bx, ay + ach))
+                } else if y_overlap > 0.0 && (b.x + b.width - a.x).abs() <= EDGE_TOL {
+                    let by = align_along_axis(a.y, a.height, ay, ach, b.y, b.height, bch, factors[ai]);
+                    Some((y_overlap, ax - bcw, by))
+                } else if y_overlap > 0.0 && (b.x - (a.x + a.width)).abs() <= EDGE_TOL {
+                    let by = align_along_axis(a.y, a.height, ay, ach, b.y, b.height, bch, factors[ai]);
+                    Some((y_overlap, ax + acw, by))
+                } else {
+                    None
+                };
+                if let Some((overlap, bx, by)) = candidate
+                    && best_touch.is_none_or(|(_, best_ov, _, _)| overlap > best_ov)
+                {
+                    best_touch = Some((bi, overlap, bx, by));
+                }
+            }
+        }
+        if let Some((bi, _, bx, by)) = best_touch {
+            positions[bi] = (bx, by);
+            placed[bi] = true;
+            continue;
+        }
+
+        let mut best_gap: Option<(usize, f64, f64, f64)> = None;
+        for (bi, b) in monitors.iter().enumerate() {
+            if placed[bi] {
+                continue;
+            }
+            let (bcx, bcy) = (b.x + b.width * 0.5, b.y + b.height * 0.5);
+            for (ai, a) in monitors.iter().enumerate() {
+                if !placed[ai] {
+                    continue;
+                }
+                let (acx, acy) = (a.x + a.width * 0.5, a.y + a.height * 0.5);
+                let dist = (bcx - acx).hypot(bcy - acy);
+                let (ax, ay) = positions[ai];
+                let (acw, ach, _) = sizes[ai];
+                let (bcw, bch, _) = sizes[bi];
+                let bx = (ax + acw * 0.5 + (bcx - acx) * factors[ai] - bcw * 0.5).round();
+                let by = (ay + ach * 0.5 + (bcy - acy) * factors[ai] - bch * 0.5).round();
+                if best_gap.is_none_or(|(_, best_d, _, _)| dist < best_d) {
+                    best_gap = Some((bi, dist, bx, by));
+                }
+            }
+        }
+        if let Some((bi, _, bx, by)) = best_gap {
+            positions[bi] = (bx, by);
+            placed[bi] = true;
+        }
+    }
+
+    let min_x = positions.iter().map(|&(x, _)| x).fold(f64::INFINITY, f64::min);
+    let min_y = positions.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
+    for (i, m) in monitors.iter_mut().enumerate() {
+        let (cw, ch, cscale) = sizes[i];
+        m.capture = CaptureRect {
+            x: positions[i].0 - min_x,
+            y: positions[i].1 - min_y,
+            width: cw,
+            height: ch,
+            scale: cscale,
+        };
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1491,6 +1676,110 @@ pub fn sample_bmp_pixel(path: &Path, x: u32, y: u32) -> Result<[u8; 3]> {
     Ok(format.read_rgb(&px))
 }
 
+#[inline(always)]
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        0.5 * (-t + 2.0 * t2 - t3),
+        0.5 * (2.0 - 5.0 * t2 + 3.0 * t3),
+        0.5 * (t + 4.0 * t2 - 3.0 * t3),
+        0.5 * (-t2 + t3),
+    ]
+}
+
+fn resample_catmull_rom(
+    pixels: &[u8],
+    sw: usize,
+    sh: usize,
+    fmt: PixelFormat,
+    y_invert: bool,
+    rgb: &mut [u8],
+    out_w: usize,
+    dx0: usize,
+    dy0: usize,
+    dx1: usize,
+    dy1: usize,
+    origin_x: f64,
+    origin_y: f64,
+    ratio_x: f64,
+    ratio_y: f64,
+) {
+    let dw = dx1 - dx0;
+    if dw == 0 || dy1 <= dy0 {
+        return;
+    }
+    let max_x = sw as i64 - 1;
+    let max_y = sh as i64 - 1;
+
+    let mut x_taps: Vec<([usize; 4], [f32; 4])> = Vec::with_capacity(dw);
+    for dx in dx0..dx1 {
+        let sx = (dx as f64 + 0.5 - origin_x) * ratio_x - 0.5;
+        let base = sx.floor() as i64;
+        let frac = (sx - base as f64) as f32;
+        let idx = [
+            (base - 1).clamp(0, max_x) as usize,
+            base.clamp(0, max_x) as usize,
+            (base + 1).clamp(0, max_x) as usize,
+            (base + 2).clamp(0, max_x) as usize,
+        ];
+        x_taps.push((idx, catmull_rom_weights(frac)));
+    }
+
+    let mut cache_rows: [Vec<[f32; 3]>; 4] = std::array::from_fn(|_| vec![[0.0; 3]; dw]);
+    let mut cache_keys: [usize; 4] = [usize::MAX; 4];
+
+    for dy in dy0..dy1 {
+        let sy = (dy as f64 + 0.5 - origin_y) * ratio_y - 0.5;
+        let base = sy.floor() as i64;
+        let frac = (sy - base as f64) as f32;
+        let wy = catmull_rom_weights(frac);
+        let y_idx = [
+            (base - 1).clamp(0, max_y) as usize,
+            base.clamp(0, max_y) as usize,
+            (base + 1).clamp(0, max_y) as usize,
+            (base + 2).clamp(0, max_y) as usize,
+        ];
+
+        for &sy_clamped in &y_idx {
+            let slot = sy_clamped & 3;
+            if cache_keys[slot] == sy_clamped {
+                continue;
+            }
+            cache_keys[slot] = sy_clamped;
+            let src_y = if y_invert { sh - 1 - sy_clamped } else { sy_clamped };
+            let row_off = src_y * sw * 4;
+            let dst_row = &mut cache_rows[slot];
+            for (k, &(xi, wx)) in x_taps.iter().enumerate() {
+                let p0 = fmt.read_rgb(&pixels[row_off + xi[0] * 4..]);
+                let p1 = fmt.read_rgb(&pixels[row_off + xi[1] * 4..]);
+                let p2 = fmt.read_rgb(&pixels[row_off + xi[2] * 4..]);
+                let p3 = fmt.read_rgb(&pixels[row_off + xi[3] * 4..]);
+                dst_row[k] = [
+                    p0[0] as f32 * wx[0] + p1[0] as f32 * wx[1] + p2[0] as f32 * wx[2] + p3[0] as f32 * wx[3],
+                    p0[1] as f32 * wx[0] + p1[1] as f32 * wx[1] + p2[1] as f32 * wx[2] + p3[1] as f32 * wx[3],
+                    p0[2] as f32 * wx[0] + p1[2] as f32 * wx[1] + p2[2] as f32 * wx[2] + p3[2] as f32 * wx[3],
+                ];
+            }
+        }
+
+        let r0 = &cache_rows[y_idx[0] & 3];
+        let r1 = &cache_rows[y_idx[1] & 3];
+        let r2 = &cache_rows[y_idx[2] & 3];
+        let r3 = &cache_rows[y_idx[3] & 3];
+        let dstart = (dy * out_w + dx0) * 3;
+        let drow = &mut rgb[dstart..dstart + dw * 3];
+        for k in 0..dw {
+            let r = r0[k][0] * wy[0] + r1[k][0] * wy[1] + r2[k][0] * wy[2] + r3[k][0] * wy[3];
+            let g = r0[k][1] * wy[0] + r1[k][1] * wy[1] + r2[k][1] * wy[2] + r3[k][1] * wy[3];
+            let b = r0[k][2] * wy[0] + r1[k][2] * wy[1] + r2[k][2] * wy[2] + r3[k][2] * wy[3];
+            drow[k * 3] = r.clamp(0.0, 255.0).round() as u8;
+            drow[k * 3 + 1] = g.clamp(0.0, 255.0).round() as u8;
+            drow[k * 3 + 2] = b.clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
 pub fn crop_region_from_outputs(
     outputs: &[CapturedOutput],
     sel: LogicalRect,
@@ -1499,13 +1788,14 @@ pub fn crop_region_from_outputs(
     let mut intersecting = Vec::new();
     let mut max_scale = 0.0f64;
     for out in outputs {
-        let left = sel.x.max(out.monitor.x);
-        let top = sel.y.max(out.monitor.y);
-        let right = (sel.x + sel.width).min(out.monitor.x + out.monitor.width);
-        let bottom = (sel.y + sel.height).min(out.monitor.y + out.monitor.height);
+        let cap = out.monitor.capture;
+        let left = sel.x.max(cap.x);
+        let top = sel.y.max(cap.y);
+        let right = (sel.x + sel.width).min(cap.x + cap.width);
+        let bottom = (sel.y + sel.height).min(cap.y + cap.height);
         if right > left && bottom > top {
-            max_scale = max_scale.max(out.monitor.scale);
-            intersecting.push((out, left, top, right, bottom));
+            max_scale = max_scale.max(cap.scale);
+            intersecting.push((out, cap, left, top, right, bottom));
         }
     }
     if intersecting.is_empty() || max_scale <= 0.0 {
@@ -1518,7 +1808,7 @@ pub fn crop_region_from_outputs(
     }
     let mut rgb = vec![0u8; out_w as usize * out_h as usize * 3];
 
-    for (out, left, top, right, bottom) in intersecting {
+    for (out, cap, left, top, right, bottom) in intersecting {
         let src_path = if include_cursor {
             out.cursor_path.as_deref().unwrap_or(&out.plain_path)
         } else {
@@ -1528,14 +1818,16 @@ pub fn crop_region_from_outputs(
         let offset = u32::from_le_bytes(data[10..14].try_into().unwrap()) as usize;
         let pixels = &data[offset..];
 
-        let dx0 = (((left - sel.x) * max_scale).floor() as i64).clamp(0, out_w as i64) as usize;
-        let dy0 = (((top - sel.y) * max_scale).floor() as i64).clamp(0, out_h as i64) as usize;
-        let dx1 = (((right - sel.x) * max_scale).ceil() as i64).clamp(0, out_w as i64) as usize;
-        let dy1 = (((bottom - sel.y) * max_scale).ceil() as i64).clamp(0, out_h as i64) as usize;
+        let dx0 = (((left - sel.x) * max_scale).round() as i64).clamp(0, out_w as i64) as usize;
+        let dy0 = (((top - sel.y) * max_scale).round() as i64).clamp(0, out_h as i64) as usize;
+        let dx1 = (((right - sel.x) * max_scale).round() as i64).clamp(0, out_w as i64) as usize;
+        let dy1 = (((bottom - sel.y) * max_scale).round() as i64).clamp(0, out_h as i64) as usize;
 
-        let same_scale = (out.monitor.scale - max_scale).abs() < 1e-6;
-        let sx_base = ((left - out.monitor.x) * out.monitor.scale).round() as i64;
-        let sy_base = ((top - out.monitor.y) * out.monitor.scale).round() as i64;
+        let same_scale = (cap.scale - max_scale).abs() < 1e-6
+            && (sw as f64 - cap.width * cap.scale).abs() < 0.5
+            && (sh as f64 - cap.height * cap.scale).abs() < 0.5;
+        let sx_base = ((left - cap.x) * cap.scale).round() as i64;
+        let sy_base = ((top - cap.y) * cap.scale).round() as i64;
 
         if same_scale
             && sx_base >= 0
@@ -1575,25 +1867,27 @@ pub fn crop_region_from_outputs(
                 }
             }
         } else {
-            let ratio_x = (sw as f64) / (out.monitor.width * max_scale);
-            let ratio_y = (sh as f64) / (out.monitor.height * max_scale);
-            let origin_x = (out.monitor.x - sel.x) * max_scale;
-            let origin_y = (out.monitor.y - sel.y) * max_scale;
-            for dy in dy0..dy1 {
-                let sy = (((dy as f64 + 0.5 - origin_y) * ratio_y).floor() as i64)
-                    .clamp(0, sh as i64 - 1) as usize;
-                let src_y = if y_invert { sh as usize - 1 - sy } else { sy };
-                let row_off = src_y * sw as usize * 4;
-                for dx in dx0..dx1 {
-                    let sx = (((dx as f64 + 0.5 - origin_x) * ratio_x).floor() as i64)
-                        .clamp(0, sw as i64 - 1) as usize;
-                    let [r, g, b] = fmt.read_rgb(&pixels[row_off + sx * 4..]);
-                    let di = (dy * out_w as usize + dx) * 3;
-                    rgb[di] = r;
-                    rgb[di + 1] = g;
-                    rgb[di + 2] = b;
-                }
-            }
+            let ratio_x = (sw as f64) / (cap.width * max_scale);
+            let ratio_y = (sh as f64) / (cap.height * max_scale);
+            let origin_x = (cap.x - sel.x) * max_scale;
+            let origin_y = (cap.y - sel.y) * max_scale;
+            resample_catmull_rom(
+                pixels,
+                sw as usize,
+                sh as usize,
+                fmt,
+                y_invert,
+                &mut rgb,
+                out_w as usize,
+                dx0,
+                dy0,
+                dx1,
+                dy1,
+                origin_x,
+                origin_y,
+                ratio_x,
+                ratio_y,
+            );
         }
     }
 
@@ -1739,32 +2033,43 @@ mod tests {
             fs::write(&left_cursor_path, &data).unwrap();
         }
         let right_path = write_solid_bmp("right.bmp", 10, 10, [100, 110, 120]);
+        let mut monitors = vec![
+            MonitorSpec {
+                name: "DP-1".into(),
+                x: 0.,
+                y: 0.,
+                width: 10.,
+                height: 10.,
+                physical_width: 0.,
+                physical_height: 0.,
+                scale: 1.,
+                transform: 0,
+                focused: true,
+                capture: CaptureRect { x: 0., y: 0., width: 10., height: 10., scale: 1. },
+            },
+            MonitorSpec {
+                name: "DP-2".into(),
+                x: 10.,
+                y: 0.,
+                width: 10.,
+                height: 10.,
+                physical_width: 0.,
+                physical_height: 0.,
+                scale: 1.,
+                transform: 0,
+                focused: false,
+                capture: CaptureRect { x: 10., y: 0., width: 10., height: 10., scale: 1. },
+            },
+        ];
+        apply_capture_layout(&mut monitors);
         let outputs = vec![
             CapturedOutput {
-                monitor: MonitorSpec {
-                    name: "DP-1".into(),
-                    x: 0.,
-                    y: 0.,
-                    width: 10.,
-                    height: 10.,
-                    scale: 1.,
-                    transform: 0,
-                    focused: true,
-                },
+                monitor: monitors[0].clone(),
                 plain_path: left_path,
                 cursor_path: Some(left_cursor_path),
             },
             CapturedOutput {
-                monitor: MonitorSpec {
-                    name: "DP-2".into(),
-                    x: 10.,
-                    y: 0.,
-                    width: 10.,
-                    height: 10.,
-                    scale: 1.,
-                    transform: 0,
-                    focused: false,
-                },
+                monitor: monitors[1].clone(),
                 plain_path: right_path,
                 cursor_path: None,
             },
@@ -1783,6 +2088,179 @@ mod tests {
     }
 
     #[test]
+    fn apply_capture_layout_aligns_physically_equal_stacked_monitors() {
+        let mut monitors = vec![
+            MonitorSpec {
+                name: "DP-3".into(),
+                x: 0.,
+                y: 1080.,
+                width: 2560.,
+                height: 1440.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: false,
+                capture: CaptureRect { x: 0., y: 1080., width: 2560., height: 1440., scale: 1. },
+            },
+            MonitorSpec {
+                name: "HDMI-A-1".into(),
+                x: 320.,
+                y: 0.,
+                width: 1920.,
+                height: 1080.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: true,
+                capture: CaptureRect { x: 320., y: 0., width: 1920., height: 1080., scale: 1. },
+            },
+        ];
+        apply_capture_layout(&mut monitors);
+
+        assert_eq!(monitors[1].capture.x, 0.);
+        assert_eq!(monitors[1].capture.y, 0.);
+        assert_eq!(monitors[1].capture.width, 2560.);
+        assert_eq!(monitors[1].capture.height, 1440.);
+        assert!((monitors[1].capture.scale - 0.75).abs() < 1e-9);
+
+        assert_eq!(monitors[0].capture.x, 0.);
+        assert_eq!(monitors[0].capture.y, 1440.);
+        assert_eq!(monitors[0].capture.width, 2560.);
+        assert_eq!(monitors[0].capture.height, 1440.);
+        assert!((monitors[0].capture.scale - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn apply_capture_layout_aligns_side_by_side_and_preserves_single_monitor() {
+        let mut side_by_side = vec![
+            MonitorSpec {
+                name: "HDMI-A-1".into(),
+                x: 0.,
+                y: 180.,
+                width: 1920.,
+                height: 1080.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: false,
+                capture: CaptureRect { x: 0., y: 180., width: 1920., height: 1080., scale: 1. },
+            },
+            MonitorSpec {
+                name: "DP-3".into(),
+                x: 1920.,
+                y: 0.,
+                width: 2560.,
+                height: 1440.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: true,
+                capture: CaptureRect { x: 1920., y: 0., width: 2560., height: 1440., scale: 1. },
+            },
+        ];
+        apply_capture_layout(&mut side_by_side);
+        assert_eq!(side_by_side[0].capture, CaptureRect { x: 0., y: 0., width: 2560., height: 1440., scale: 0.75 });
+        assert_eq!(side_by_side[1].capture, CaptureRect { x: 2560., y: 0., width: 2560., height: 1440., scale: 1.0 });
+
+        let mut single = vec![side_by_side[0].clone()];
+        apply_capture_layout(&mut single);
+        assert_eq!(single[0].capture, CaptureRect { x: 0., y: 180., width: 1920., height: 1080., scale: 1.0 });
+    }
+
+    #[test]
+    fn crop_region_equalizes_two_monitors_and_keeps_solo_monitor_native() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_solid_bmp = |name: &str, w: u32, h: u32, rgb: [u8; 3]| -> PathBuf {
+            let p = dir.path().join(name);
+            let mut data = vec![0u8; BMP_HEADER_LEN + (w * h * 4) as usize];
+            let mut hdr = [0u8; BMP_HEADER_LEN];
+            write_bmp_header(&mut hdr, w, h, PixelFormat::Bgrx, false);
+            data[..BMP_HEADER_LEN].copy_from_slice(&hdr);
+            for px in data[BMP_HEADER_LEN..].chunks_exact_mut(4) {
+                px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+            }
+            fs::write(&p, &data).unwrap();
+            p
+        };
+        let top_path = write_solid_bmp("top.bmp", 12, 9, [20, 40, 200]);
+        let bottom_path = write_solid_bmp("bottom.bmp", 16, 12, [200, 50, 30]);
+        let mut monitors = vec![
+            MonitorSpec {
+                name: "DP-3".into(),
+                x: 0.,
+                y: 9.,
+                width: 16.,
+                height: 12.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: false,
+                capture: CaptureRect { x: 0., y: 9., width: 16., height: 12., scale: 1. },
+            },
+            MonitorSpec {
+                name: "HDMI-A-1".into(),
+                x: 2.,
+                y: 0.,
+                width: 12.,
+                height: 9.,
+                physical_width: 600.,
+                physical_height: 340.,
+                scale: 1.,
+                transform: 0,
+                focused: true,
+                capture: CaptureRect { x: 2., y: 0., width: 12., height: 9., scale: 1. },
+            },
+        ];
+        apply_capture_layout(&mut monitors);
+        let outputs = vec![
+            CapturedOutput {
+                monitor: monitors[0].clone(),
+                plain_path: bottom_path,
+                cursor_path: None,
+            },
+            CapturedOutput {
+                monitor: monitors[1].clone(),
+                plain_path: top_path,
+                cursor_path: None,
+            },
+        ];
+
+        let (both_w, both_h, both_rgb) = crop_region_from_outputs(
+            &outputs,
+            LogicalRect { x: 0., y: 0., width: 16., height: 24. },
+            false,
+        )
+        .unwrap();
+        assert_eq!((both_w, both_h), (16, 24));
+        for y in 0..12usize {
+            for x in 0..16usize {
+                let i = (y * 16 + x) * 3;
+                assert_eq!(&both_rgb[i..i + 3], &[20, 40, 200], "top pixel ({x},{y})");
+            }
+        }
+        for y in 12..24usize {
+            for x in 0..16usize {
+                let i = (y * 16 + x) * 3;
+                assert_eq!(&both_rgb[i..i + 3], &[200, 50, 30], "bottom pixel ({x},{y})");
+            }
+        }
+
+        let (solo_w, solo_h, solo_rgb) = crop_region_from_outputs(
+            &outputs,
+            LogicalRect { x: 0., y: 0., width: 16., height: 12. },
+            false,
+        )
+        .unwrap();
+        assert_eq!((solo_w, solo_h), (12, 9));
+        assert!(solo_rgb.chunks_exact(3).all(|p| p == [20, 40, 200]));
+    }
+
+    #[test]
     fn monitor_needs_cursor_selects_overlapping_and_seam_monitors() {
         let bottom = MonitorSpec {
             name: "DP-3".into(),
@@ -1790,9 +2268,12 @@ mod tests {
             y: 1080.,
             width: 2560.,
             height: 1440.,
+            physical_width: 600.,
+            physical_height: 340.,
             scale: 1.,
             transform: 0,
             focused: true,
+            capture: CaptureRect { x: 0., y: 1080., width: 2560., height: 1440., scale: 1. },
         };
         let top = MonitorSpec {
             name: "HDMI-A-1".into(),
@@ -1800,9 +2281,12 @@ mod tests {
             y: 0.,
             width: 1920.,
             height: 1080.,
+            physical_width: 600.,
+            physical_height: 340.,
             scale: 1.,
             transform: 0,
             focused: false,
+            capture: CaptureRect { x: 320., y: 0., width: 1920., height: 1080., scale: 1. },
         };
         assert!(monitor_needs_cursor(&bottom, Some((1280., 1800.))));
         assert!(!monitor_needs_cursor(&top, Some((1280., 1800.))));
@@ -1829,9 +2313,12 @@ mod tests {
                 y: 0.,
                 width: 800.,
                 height: 600.,
+                physical_width: 0.,
+                physical_height: 0.,
                 scale: 1.,
                 transform: o.transform,
                 focused: true,
+                capture: CaptureRect { x: 0., y: 0., width: 800., height: 600., scale: 1. },
             })
             .collect();
         let dir = tempfile::tempdir().unwrap();

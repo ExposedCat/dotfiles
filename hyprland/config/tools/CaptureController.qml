@@ -149,7 +149,14 @@ Scope {
         let rect = saved;
         if (saved && saved.monitor) {
             const output = next.outputs.find(o => o.name === saved.monitor);
-            rect = output ? {x: output.x + saved.x, y: output.y + saved.y, width: saved.width, height: saved.height} : null;
+            if (output) {
+                const box = Geometry.captureBox(output);
+                const sx = output.width > 0 ? box.width / output.width : 1;
+                const sy = output.height > 0 ? box.height / output.height : 1;
+                rect = {x: box.x + saved.x * sx, y: box.y + saved.y * sy, width: saved.width * sx, height: saved.height * sy};
+            } else {
+                rect = null;
+            }
         }
         selection = Geometry.restore(rect, next.outputs);
         shareSelection = null;
@@ -282,13 +289,15 @@ Scope {
     }
 
     function beginRecording() {
-        const left = Math.round(selection.x), top = Math.round(selection.y);
-        const w = Math.floor(selection.width / 2) * 2, h = Math.floor(selection.height / 2) * 2;
+        const scale = Geometry.exportScale(selection, data.outputs);
+        const w = Math.floor((selection.width * scale) / 2) * 2;
+        const h = Math.floor((selection.height * scale) / 2) * 2;
         if (w < 2 || h < 2) return;
         remember();
-        recordSelection = { x: left, y: top, width: w, height: h };
+        recordSelection = Object.assign({}, selection);
         recordArguments = [helper, "capture", "--session", sessionDirectory, "record", "desktop",
-                           String(left), String(top), String(w), String(h), includeCursor ? "yes" : "no",
+                           String(selection.x), String(selection.y), String(selection.width), String(selection.height),
+                           includeCursor ? "yes" : "no",
                            "--fps", String(recordFps), "--quality", recordQuality];
         if (recordSpeakers) recordArguments.push("--speakers");
         if (recordMic) recordArguments.push("--mic");

@@ -1,6 +1,6 @@
 use crate::capture_wayland::{
-    CapturedOutput, LogicalRect, MonitorSpec, WaylandCapturer, crop_region_from_outputs,
-    encode_png_fast, frame_window_raw, sample_bmp_pixel,
+    CaptureRect, CapturedOutput, LogicalRect, MonitorSpec, WaylandCapturer, apply_capture_layout,
+    crop_region_from_outputs, encode_png_fast, frame_window_raw, sample_bmp_pixel,
 };
 use crate::recording_audio::Options as AudioOptions;
 use crate::recording_compose::compose;
@@ -215,6 +215,14 @@ fn output_path(kind: &str) -> Result<PathBuf> {
     Ok(next_output_path(&resolve_output_dir(kind)?, kind))
 }
 
+pub fn capture_box(output: &Value) -> &Value {
+    if output["capture"].is_object() {
+        &output["capture"]
+    } else {
+        output
+    }
+}
+
 pub fn intersection(rect: &Value, out: &Value) -> Value {
     let x = n(rect, "x").max(n(out, "x"));
     let y = n(rect, "y").max(n(out, "y"));
@@ -226,7 +234,7 @@ fn selected<'a>(rect: &Value, outputs: &'a Value) -> Vec<(&'a Value, Value)> {
     rows(outputs)
         .iter()
         .filter_map(|o| {
-            let p = intersection(rect, o);
+            let p = intersection(rect, capture_box(o));
             if n(&p, "width") > 0. && n(&p, "height") > 0. {
                 Some((o, p))
             } else {
@@ -248,18 +256,36 @@ fn parse_monitors(monitors: &Value) -> Result<Vec<MonitorSpec>> {
             .context("Invalid monitor scale")?;
         let transform = m["transform"].as_u64().unwrap_or(0);
         let (mut w, mut h) = (n(m, "width"), n(m, "height"));
+        let (mut pw, mut ph) = (
+            m["physicalWidth"].as_f64().unwrap_or(0.),
+            m["physicalHeight"].as_f64().unwrap_or(0.),
+        );
         if transform % 2 == 1 {
             std::mem::swap(&mut w, &mut h);
+            std::mem::swap(&mut pw, &mut ph);
         }
+        let x = n(m, "x");
+        let y = n(m, "y");
+        let width = w / scale;
+        let height = h / scale;
         specs.push(MonitorSpec {
             name: s(m, "name").into(),
-            x: n(m, "x"),
-            y: n(m, "y"),
-            width: w / scale,
-            height: h / scale,
+            x,
+            y,
+            width,
+            height,
+            physical_width: pw,
+            physical_height: ph,
             scale,
             transform,
             focused: m["focused"] == true,
+            capture: CaptureRect {
+                x,
+                y,
+                width,
+                height,
+                scale,
+            },
         });
     }
     Ok(specs)
@@ -281,6 +307,13 @@ fn outputs_to_json(captured: &[CapturedOutput]) -> Value {
                 "width": o.monitor.width,
                 "height": o.monitor.height,
                 "scale": o.monitor.scale,
+                "capture": {
+                    "x": o.monitor.capture.x,
+                    "y": o.monitor.capture.y,
+                    "width": o.monitor.capture.width,
+                    "height": o.monitor.capture.height,
+                    "scale": o.monitor.capture.scale,
+                },
                 "focused": o.monitor.focused,
                 "plain": url::Url::from_file_path(&o.plain_path).unwrap().as_str(),
             });
@@ -562,9 +595,12 @@ fn select(mode: &str) -> Result<()> {
         .prefix("dotfiles-capture-")
         .tempdir_in(runtime()?)?;
     let picker = mode == "color";
-    let monitors = parse_monitors(&hypr_json("j/monitors")?)?;
+    let mut monitors = parse_monitors(&hypr_json("j/monitors")?)?;
     if monitors.is_empty() {
         bail!("No active displays are available");
+    }
+    if !picker {
+        apply_capture_layout(&mut monitors);
     }
     let mut capturer = WaylandCapturer::connect(false)?;
     let cursor_pos = (!picker).then(cursor_position).flatten();
@@ -1072,7 +1108,7 @@ impl Daemon {
         let share = mode == "share";
         let result = (|| -> Result<()> {
             let all_monitors = self.ensure_monitors()?.to_vec();
-            let monitors: Vec<MonitorSpec> = match only_output {
+            let mut monitors: Vec<MonitorSpec> = match only_output {
                 Some(name) => all_monitors
                     .into_iter()
                     .filter(|m| m.name == name)
@@ -1081,6 +1117,9 @@ impl Daemon {
             };
             if monitors.is_empty() {
                 bail!("No active displays are available");
+            }
+            if !share {
+                apply_capture_layout(&mut monitors);
             }
             let dir = tempfile::Builder::new()
                 .prefix("dotfiles-capture-")
@@ -1548,10 +1587,10 @@ fn run_daemon() -> Result<()> {
 
 fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
     let name = arg(args, 1)?;
-    let mut x = arg(args, 2)?.parse::<i64>()?;
-    let mut y = arg(args, 3)?.parse::<i64>()?;
-    let mut w = arg(args, 4)?.parse::<i64>()?;
-    let mut h = arg(args, 5)?.parse::<i64>()?;
+    let mut x = arg(args, 2)?.parse::<f64>()?;
+    let mut y = arg(args, 3)?.parse::<f64>()?;
+    let mut w = arg(args, 4)?.parse::<f64>()?;
+    let mut h = arg(args, 5)?.parse::<f64>()?;
     let cursor = arg(args, 6)? == "yes";
     let options = RecordingOptions::parse(&args[7..])?;
     if name != "desktop" {
@@ -1559,14 +1598,15 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
             .iter()
             .find(|o| s(o, "name") == name)
             .context("Monitor is no longer available")?;
-        w = w.min(n(monitor, "width") as i64 - x);
-        h = h.min(n(monitor, "height") as i64 - y);
-        x += n(monitor, "x") as i64;
-        y += n(monitor, "y") as i64;
+        let cap = capture_box(monitor);
+        let sx = n(cap, "width") / n(monitor, "width");
+        let sy = n(cap, "height") / n(monitor, "height");
+        w = w.min(n(monitor, "width") - x) * sx;
+        h = h.min(n(monitor, "height") - y) * sy;
+        x = n(cap, "x") + x * sx;
+        y = n(cap, "y") + y * sy;
     }
-    w = w / 2 * 2;
-    h = h / 2 * 2;
-    if w < 2 || h < 2 {
+    if w < 2. || h < 2. {
         bail!("Select a larger recording area");
     }
     let rect = json!({"x":x,"y":y,"width":w,"height":h});
@@ -1601,17 +1641,28 @@ fn record(dir: &Path, data: &Value, args: &[String]) -> Result<()> {
     if parts.len() == 1
         && ["x", "y", "width", "height"]
             .iter()
-            .all(|k| n(&parts[0].1, k) == n(&rect, k))
+            .all(|k| (n(&parts[0].1, k) - n(&rect, k)).abs() < 1e-6)
     {
-        let scale = parts[0].0["scale"].as_f64().unwrap_or(1.);
-        let phys_w = (w as f64 * scale).round_ties_even() as u64;
-        let phys_h = (h as f64 * scale).round_ties_even() as u64;
+        let monitor = parts[0].0;
+        let cap = capture_box(monitor);
+        let rx = n(monitor, "width") / n(cap, "width");
+        let ry = n(monitor, "height") / n(cap, "height");
+        let lx = (n(monitor, "x") + (x - n(cap, "x")) * rx).round() as i64;
+        let ly = (n(monitor, "y") + (y - n(cap, "y")) * ry).round() as i64;
+        let lw = ((w * rx).round() as i64 / 2 * 2).max(0);
+        let lh = ((h * ry).round() as i64 / 2 * 2).max(0);
+        if lw < 2 || lh < 2 {
+            bail!("Select a larger recording area");
+        }
+        let scale = monitor["scale"].as_f64().unwrap_or(1.);
+        let phys_w = (lw as f64 * scale).round_ties_even() as u64;
+        let phys_h = (lh as f64 * scale).round_ties_even() as u64;
         let encode_resolution = options.quality.capped_dimensions(phys_w, phys_h);
         c.args([
             "--",
             "/usr/bin/wl-screenrec",
             "--geometry",
-            &format!("{x},{y} {w}x{h}"),
+            &format!("{lx},{ly} {lw}x{lh}"),
             "--filename",
         ])
         .arg(&target)

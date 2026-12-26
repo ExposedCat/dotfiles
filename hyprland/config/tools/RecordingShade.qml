@@ -18,12 +18,13 @@ PanelWindow {
     WlrLayershell.namespace: "dotfiles-record-shade"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    readonly property var projectedSelection: Geometry.projectRect(selection, display)
     readonly property var localSelection: Geometry.local(selection, display)
     readonly property bool target: localSelection.width > 0 && localSelection.height > 0
     readonly property color dim: Qt.alpha("#141215", 0.62)
     readonly property bool showIndicator: target
-        && Math.abs(selection.x - display.x - localSelection.x) < 1
-        && Math.abs(selection.y - display.y - localSelection.y) < 1
+        && Math.abs(projectedSelection.x - localSelection.x) < 1
+        && Math.abs(projectedSelection.y - localSelection.y) < 1
         && (localSelection.y >= indicator.height + 14
             || localSelection.y + localSelection.height + indicator.height + 14 <= shade.height)
     property real pulse: 1
@@ -44,10 +45,10 @@ PanelWindow {
     Item {
         anchors.fill: parent
         opacity: 0.72 + 0.28 * shade.pulse
-        Rectangle { x: selection.x - display.x - 2; y: selection.y - display.y - 2; width: selection.width + 4; height: 2; color: theme.errorRole }
-        Rectangle { x: selection.x - display.x - 2; y: selection.y - display.y + selection.height; width: selection.width + 4; height: 2; color: theme.errorRole }
-        Rectangle { x: selection.x - display.x - 2; y: selection.y - display.y; width: 2; height: selection.height; color: theme.errorRole }
-        Rectangle { x: selection.x - display.x + selection.width; y: selection.y - display.y; width: 2; height: selection.height; color: theme.errorRole }
+        Rectangle { x: projectedSelection.x - 2; y: projectedSelection.y - 2; width: projectedSelection.width + 4; height: 2; color: theme.errorRole }
+        Rectangle { x: projectedSelection.x - 2; y: projectedSelection.y + projectedSelection.height; width: projectedSelection.width + 4; height: 2; color: theme.errorRole }
+        Rectangle { x: projectedSelection.x - 2; y: projectedSelection.y; width: 2; height: projectedSelection.height; color: theme.errorRole }
+        Rectangle { x: projectedSelection.x + projectedSelection.width; y: projectedSelection.y; width: 2; height: projectedSelection.height; color: theme.errorRole }
     }
 
     // Placed strictly outside the recorded area when there is clearance.
