@@ -520,10 +520,14 @@ fn payloads(repo: &Path) -> Result<Payloads> {
 /// Multicall entry points outside the Hyprland directory, linked to the
 /// installed binary so they always run the current build.
 fn portal_links() -> Vec<(PathBuf, PathBuf)> {
-    vec![(
-        home().join(".local/libexec/dotfiles/brevlada-email"),
-        root().join("bin/dotfiles-desktop"),
-    )]
+    let binary = root().join("bin/dotfiles-desktop");
+    vec![
+        (
+            home().join(".local/libexec/dotfiles/brevlada-email"),
+            binary.clone(),
+        ),
+        (home().join(".local/bin/xdg-open"), binary),
+    ]
 }
 fn link_current(path: &Path, target: &Path) -> bool {
     fs::read_link(path).ok().as_deref() == Some(target)

@@ -25,15 +25,28 @@ mod visualizer;
 
 use anyhow::{Result, bail};
 fn main() {
+    let basename = std::env::args_os().next().and_then(|s| {
+        std::path::PathBuf::from(s)
+            .file_name()
+            .map(|s| s.to_owned())
+    });
+    if basename.as_deref().and_then(|s| s.to_str()) == Some("xdg-open") {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if let Err(error) = desktop::xdg_open(&args) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     unsafe {
         libc::umask(0o077);
     }
-    if let Err(error) = dispatch() {
+    if let Err(error) = dispatch(basename) {
         eprintln!("{error:#}");
         std::process::exit(1);
     }
 }
-fn dispatch() -> Result<()> {
+fn dispatch(basename: Option<std::ffi::OsString>) -> Result<()> {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| {
@@ -42,11 +55,6 @@ fn dispatch() -> Result<()> {
             })
         })
         .collect::<Result<_>>()?;
-    let basename = std::env::args_os().next().and_then(|s| {
-        std::path::PathBuf::from(s)
-            .file_name()
-            .map(|s| s.to_owned())
-    });
     match basename.as_deref().and_then(|s| s.to_str()) {
         Some("share-picker") => {
             let mut command = vec!["share".into()];

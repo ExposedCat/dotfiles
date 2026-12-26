@@ -6,9 +6,15 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     env,
+    ffi::OsString,
     io::{BufRead, BufReader},
-    os::unix::net::UnixStream,
+    os::unix::{net::UnixStream, process::CommandExt},
+    path::Path,
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 const PREFIX: &str = "dotfiles-hyprland-";
@@ -353,6 +359,7 @@ fn classify_socket2_event(
     line: &str,
     candidates: &HashSet<String>,
     initial_active: Option<&str>,
+    any_urgent: bool,
 ) -> Socket2Outcome {
     let Some((event, payload)) = line.trim().split_once(">>") else {
         return Socket2Outcome::Ignore;
@@ -372,7 +379,12 @@ fn classify_socket2_event(
             }
         }
         "urgent" => match normalize_address(payload) {
-            Some(addr) if candidates.contains(&addr) => Socket2Outcome::UrgentCandidate(addr),
+            Some(addr)
+                if candidates.contains(&addr)
+                    || (any_urgent && initial_active != Some(addr.as_str())) =>
+            {
+                Socket2Outcome::UrgentCandidate(addr)
+            }
             _ => Socket2Outcome::Ignore,
         },
         _ => Socket2Outcome::Ignore,
@@ -400,6 +412,7 @@ fn mapped_addresses(clients: &Value) -> HashSet<String> {
 
 pub(crate) struct LaunchFocusGuard {
     candidates: Vec<String>,
+    any_urgent: bool,
     initial_addresses: HashSet<String>,
     initial_active: Option<String>,
     socket2: Option<UnixStream>,
@@ -431,19 +444,44 @@ impl LaunchFocusGuard {
         let socket2 = hypr_socket2();
         Some(Self {
             candidates,
+            any_urgent: false,
             initial_addresses,
             initial_active,
             socket2,
         })
     }
 
+    pub(crate) fn prepare_urgent_only() -> Option<Self> {
+        if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return None;
+        }
+        let socket2 = hypr_socket2()?;
+        let initial_active = json(&["hyprctl", "-j", "activewindow"])
+            .ok()
+            .and_then(|v| normalize_address(s(&v, "address")));
+        Some(Self {
+            candidates: Vec::new(),
+            any_urgent: true,
+            initial_addresses: HashSet::new(),
+            initial_active,
+            socket2: Some(socket2),
+        })
+    }
+
     pub(crate) fn finish(self, wait: Duration) {
+        self.finish_until(wait, || false);
+    }
+
+    pub(crate) fn finish_until(self, wait: Duration, cancelled: impl Fn() -> bool) {
         let candidate_set: HashSet<String> = self.candidates.iter().cloned().collect();
         let deadline = Instant::now() + wait;
         if let Some(stream) = self.socket2 {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            while !cancelled() {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
                 if remaining.is_zero() {
                     break;
                 }
@@ -457,12 +495,24 @@ impl LaunchFocusGuard {
                         &line,
                         &candidate_set,
                         self.initial_active.as_deref(),
+                        self.any_urgent,
                     ) {
                         Socket2Outcome::Ignore => {}
                         Socket2Outcome::OpenedNewWindow
                         | Socket2Outcome::ActivatedCandidate
                         | Socket2Outcome::FocusedOtherWindow => return,
                         Socket2Outcome::UrgentCandidate(addr) => {
+                            if cancelled() {
+                                return;
+                            }
+                            if self.any_urgent {
+                                let Ok(clients) = json(&["hyprctl", "-j", "clients"]) else {
+                                    return;
+                                };
+                                if !mapped_addresses(&clients).contains(&addr) {
+                                    continue;
+                                }
+                            }
                             focus_window_address(&addr);
                             return;
                         }
@@ -476,9 +526,20 @@ impl LaunchFocusGuard {
                 }
             }
         } else {
-            std::thread::sleep(wait);
+            while !cancelled() {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            }
         }
 
+        if cancelled() || self.candidates.is_empty() {
+            return;
+        }
         let Ok(clients) = json(&["hyprctl", "-j", "clients"]) else {
             return;
         };
@@ -492,7 +553,7 @@ impl LaunchFocusGuard {
         let active = json(&["hyprctl", "-j", "activewindow"])
             .ok()
             .and_then(|v| normalize_address(s(&v, "address")));
-        if active.as_deref() == Some(target.as_str()) {
+        if active.as_deref() == Some(target.as_str()) || cancelled() {
             return;
         }
         focus_window_address(target);
@@ -544,7 +605,7 @@ where
     flatpak.into_iter().next().map(|(_, addr)| addr)
 }
 
-fn desktop_entry_keys(desktop_entry: &str) -> Vec<String> {
+pub(crate) fn desktop_entry_keys(desktop_entry: &str) -> Vec<String> {
     let trimmed = desktop_entry.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -556,6 +617,149 @@ fn desktop_entry_keys(desktop_entry: &str) -> Vec<String> {
         .unwrap_or_default();
     push_key(&mut keys, base);
     keys
+}
+
+pub(crate) fn uri_scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    Some(scheme)
+}
+
+fn app_info_keys(info: &gio::AppInfo) -> Vec<String> {
+    let Some(desktop) = info.downcast_ref::<gio_unix::DesktopAppInfo>() else {
+        return Vec::new();
+    };
+    let Some(id) = info.id() else {
+        return Vec::new();
+    };
+    app_match_keys(desktop, id.as_str())
+}
+
+pub(crate) fn default_app_keys_for_mime(mime: &str) -> Vec<String> {
+    gio::AppInfo::default_for_type(mime, false)
+        .map(|info| app_info_keys(&info))
+        .unwrap_or_default()
+}
+
+fn default_app_keys_for_gio_file(file: &gio::File) -> Vec<String> {
+    file.query_info(
+        "standard::content-type",
+        gio::FileQueryInfoFlags::NONE,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+    .and_then(|info| info.content_type())
+    .map(|mime| default_app_keys_for_mime(mime.as_str()))
+    .unwrap_or_default()
+}
+
+pub(crate) fn default_app_keys_for_uri(uri: &str) -> Vec<String> {
+    let Some(scheme) = uri_scheme(uri) else {
+        return Vec::new();
+    };
+    if scheme.eq_ignore_ascii_case("file") {
+        return default_app_keys_for_gio_file(&gio::File::for_uri(uri));
+    }
+    gio::AppInfo::default_for_uri_scheme(&scheme.to_ascii_lowercase())
+        .map(|info| app_info_keys(&info))
+        .unwrap_or_default()
+}
+
+fn default_app_keys_for_target(target: &str) -> Vec<String> {
+    if let Some(scheme) = uri_scheme(target)
+        && !Path::new(target).exists()
+    {
+        if (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && env::var_os("BROWSER").is_some()
+        {
+            return Vec::new();
+        }
+        return default_app_keys_for_uri(target);
+    }
+    default_app_keys_for_gio_file(&gio::File::for_path(target))
+}
+
+pub(crate) fn xdg_open(args: &[OsString]) -> Result<()> {
+    if Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists() {
+        if Path::new("/usr/bin/host-spawn").is_file() {
+            let uid = unsafe { libc::geteuid() };
+            let host_runtime = format!("/run/user/{uid}");
+            let host_bus = format!("unix:path={host_runtime}/bus");
+            let container_runtime = format!("/run/host/run/user/{uid}");
+            let container_bus = format!("unix:path={container_runtime}/bus");
+            let mut forward = String::from("TERM,XDG_ACTIVATION_TOKEN,DESKTOP_STARTUP_ID");
+            for name in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_DESKTOP",
+                "XDG_SESSION_TYPE",
+                "HYPRLAND_INSTANCE_SIGNATURE",
+            ] {
+                if env::var_os(name).is_some_and(|v| !v.is_empty()) {
+                    forward.push(',');
+                    forward.push_str(name);
+                }
+            }
+            let host_xdg_open = home().join(".local/bin/xdg-open");
+            let mut cmd = Command::new("/usr/bin/host-spawn");
+            cmd.env("XDG_RUNTIME_DIR", &container_runtime)
+                .env("DBUS_SESSION_BUS_ADDRESS", &container_bus)
+                .arg("--no-pty")
+                .arg(format!("--env={forward}"))
+                .arg("/usr/bin/env")
+                .arg(format!("XDG_RUNTIME_DIR={host_runtime}"))
+                .arg(format!("DBUS_SESSION_BUS_ADDRESS={host_bus}"))
+                .arg(host_xdg_open)
+                .args(args);
+            return Err(cmd.exec().into());
+        }
+        let mut cmd = Command::new("/usr/bin/xdg-open");
+        cmd.args(args);
+        return Err(cmd.exec().into());
+    }
+
+    let guard = if args.len() == 1 {
+        args[0]
+            .to_str()
+            .filter(|target| !target.is_empty() && !target.starts_with('-'))
+            .map(default_app_keys_for_target)
+            .and_then(|keys| LaunchFocusGuard::prepare(&keys))
+    } else {
+        None
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker = guard.map(|guard| {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            guard.finish_until(Duration::from_millis(750), || {
+                cancel.load(Ordering::SeqCst)
+            });
+        })
+    });
+
+    let status = Command::new("/usr/bin/xdg-open")
+        .args(args)
+        .status()
+        .context("Failed to execute /usr/bin/xdg-open")?;
+    if !status.success() {
+        cancel.store(true, Ordering::SeqCst);
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    if let Some(worker) = worker {
+        let _ = worker.join();
+    }
+    Ok(())
 }
 
 fn fallback_app_keys(app_name: &str, app_icon: &str) -> Vec<String> {
@@ -893,29 +1097,54 @@ mod tests {
     fn classify_socket2_event_tracks_new_activated_urgent_and_user_switch() {
         let candidates: HashSet<String> = ["aaa".into(), "bbb".into()].into_iter().collect();
         assert_eq!(
-            classify_socket2_event("openwindow>>ccc,11,org.gnome.Ptyxis,Terminal\n", &candidates, Some("111")),
+            classify_socket2_event(
+                "openwindow>>ccc,11,org.gnome.Ptyxis,Terminal\n",
+                &candidates,
+                Some("111"),
+                false,
+            ),
             Socket2Outcome::OpenedNewWindow
         );
         assert_eq!(
-            classify_socket2_event("activewindowv2>>AAA\n", &candidates, Some("111")),
+            classify_socket2_event("activewindowv2>>AAA\n", &candidates, Some("111"), false),
             Socket2Outcome::ActivatedCandidate
         );
         assert_eq!(
-            classify_socket2_event("activewindowv2>>111\n", &candidates, Some("111")),
+            classify_socket2_event("activewindowv2>>111\n", &candidates, Some("111"), false),
             Socket2Outcome::Ignore
         );
         assert_eq!(
-            classify_socket2_event("activewindowv2>>999\n", &candidates, Some("111")),
+            classify_socket2_event("activewindowv2>>999\n", &candidates, Some("111"), false),
             Socket2Outcome::FocusedOtherWindow
         );
         assert_eq!(
-            classify_socket2_event("urgent>>bbb\n", &candidates, Some("111")),
+            classify_socket2_event("urgent>>bbb\n", &candidates, Some("111"), false),
             Socket2Outcome::UrgentCandidate("bbb".into())
         );
         assert_eq!(
-            classify_socket2_event("urgent>>999\n", &candidates, Some("111")),
+            classify_socket2_event("urgent>>999\n", &candidates, Some("111"), false),
             Socket2Outcome::Ignore
         );
+        let empty: HashSet<String> = HashSet::new();
+        assert_eq!(
+            classify_socket2_event("urgent>>999\n", &empty, Some("111"), true),
+            Socket2Outcome::UrgentCandidate("999".into())
+        );
+        assert_eq!(
+            classify_socket2_event("urgent>>111\n", &empty, Some("111"), true),
+            Socket2Outcome::Ignore
+        );
+    }
+
+    #[test]
+    fn uri_scheme_parses_rfc3986_schemes_only() {
+        assert_eq!(uri_scheme("https://example.com"), Some("https"));
+        assert_eq!(uri_scheme("mailto:a@b.c"), Some("mailto"));
+        assert_eq!(uri_scheme("t3code-dev://open"), Some("t3code-dev"));
+        assert_eq!(uri_scheme("custom+1.0:foo"), Some("custom+1.0"));
+        assert_eq!(uri_scheme("/tmp/a:b.txt"), None);
+        assert_eq!(uri_scheme("123:abc"), None);
+        assert_eq!(uri_scheme("no-scheme"), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -311,19 +311,212 @@ struct Backend {
     bus: gio::DBusConnection,
     pending: HashMap<String, Pending>,
     testing: bool,
+    focus_generation: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
 }
 impl Backend {
     fn finish(&mut self, handle: &str, result: Value) {
         if let Some(p) = self.pending.remove(handle) {
             let (code, values) = response_values(&p.data, &result);
+            let focus = if !self.testing && p.data["kind"] == "apps" && code == 0 {
+                values
+                    .get("choice")
+                    .and_then(|v| v.get::<String>())
+                    .map(|choice| crate::desktop::desktop_entry_keys(&choice))
+                    .filter(|keys| !keys.is_empty())
+                    .and_then(|keys| {
+                        prepare_focus(
+                            OpenUriFocus::App(keys),
+                            &self.focus_generation,
+                            &self.stop,
+                        )
+                    })
+            } else {
+                None
+            };
             p.invocation
                 .return_value(Some(&(code, values).to_variant()));
             let _ = self.bus.unregister_object(p.registration);
+            if let Some((guard, generation, focus_generation, stop)) = focus {
+                spawn_focus(
+                    guard,
+                    generation,
+                    focus_generation,
+                    stop,
+                    Duration::from_millis(1200),
+                );
+            }
         }
     }
     fn authorized(&self, sender: &str) -> bool {
         is_portal_frontend(&self.bus, sender, self.testing)
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenUriFocus {
+    App(Vec<String>),
+    AnyUrgent,
+}
+
+fn open_uri_options_ask(body: &Variant) -> bool {
+    body.n_children() >= 3
+        && body
+            .child_value(2)
+            .get::<Options>()
+            .and_then(|options| options.get("ask").and_then(|v| v.get::<bool>()))
+            == Some(true)
+}
+
+fn open_uri_focus_with<U, M>(
+    member: &str,
+    body: Option<&Variant>,
+    resolve_uri: U,
+    resolve_mime: M,
+) -> Option<OpenUriFocus>
+where
+    U: FnOnce(&str) -> Vec<String>,
+    M: FnOnce(&str) -> Vec<String>,
+{
+    let body = body?;
+    if body.n_children() < 3 || open_uri_options_ask(body) {
+        return None;
+    }
+    match member {
+        "OpenURI" => {
+            let uri = body.child_value(1).get::<String>()?;
+            let keys = resolve_uri(&uri);
+            if keys.is_empty() {
+                Some(OpenUriFocus::AnyUrgent)
+            } else {
+                Some(OpenUriFocus::App(keys))
+            }
+        }
+        "OpenDirectory" => {
+            let keys = resolve_mime("inode/directory");
+            if keys.is_empty() {
+                Some(OpenUriFocus::AnyUrgent)
+            } else {
+                Some(OpenUriFocus::App(keys))
+            }
+        }
+        "OpenFile" => Some(OpenUriFocus::AnyUrgent),
+        _ => None,
+    }
+}
+
+fn prepare_guard(target: &OpenUriFocus) -> Option<crate::desktop::LaunchFocusGuard> {
+    match target {
+        OpenUriFocus::App(keys) => crate::desktop::LaunchFocusGuard::prepare(keys)
+            .or_else(crate::desktop::LaunchFocusGuard::prepare_urgent_only),
+        OpenUriFocus::AnyUrgent => crate::desktop::LaunchFocusGuard::prepare_urgent_only(),
+    }
+}
+
+fn prepare_focus(
+    target: OpenUriFocus,
+    focus_generation: &Arc<AtomicU64>,
+    stop: &Arc<AtomicBool>,
+) -> Option<(
+    crate::desktop::LaunchFocusGuard,
+    u64,
+    Arc<AtomicU64>,
+    Arc<AtomicBool>,
+)> {
+    let generation = focus_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let guard = prepare_guard(&target)?;
+    Some((guard, generation, focus_generation.clone(), stop.clone()))
+}
+
+fn finish_focus(
+    guard: crate::desktop::LaunchFocusGuard,
+    generation: u64,
+    focus_generation: &Arc<AtomicU64>,
+    stop: &Arc<AtomicBool>,
+    wait: Duration,
+) {
+    guard.finish_until(wait, || {
+        stop.load(Ordering::Relaxed) || focus_generation.load(Ordering::SeqCst) != generation
+    });
+}
+
+fn spawn_focus(
+    guard: crate::desktop::LaunchFocusGuard,
+    generation: u64,
+    focus_generation: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    wait: Duration,
+) {
+    std::thread::spawn(move || {
+        finish_focus(guard, generation, &focus_generation, &stop, wait);
+    });
+}
+
+fn start_open_uri_monitor(
+    focus_generation: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+) -> Result<Option<(gio::DBusConnection, gio::FilterId)>> {
+    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return Ok(None);
+    }
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+    let conn = gio::DBusConnection::for_address_sync(
+        &address,
+        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        gio::Cancellable::NONE,
+    )?;
+    let rules = vec![
+        "type='method_call',interface='org.freedesktop.portal.OpenURI',member='OpenURI'",
+        "type='method_call',interface='org.freedesktop.portal.OpenURI',member='OpenFile'",
+        "type='method_call',interface='org.freedesktop.portal.OpenURI',member='OpenDirectory'",
+    ];
+    conn.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus.Monitoring",
+        "BecomeMonitor",
+        Some(&(rules, 0u32).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        2000,
+        gio::Cancellable::NONE,
+    )?;
+    let filter = conn.add_filter(move |_, message, incoming| {
+        if incoming && message.message_type() == gio::DBusMessageType::MethodCall {
+            if let Some(member) = message.member()
+                && let Some(target) = open_uri_focus_with(
+                    member.as_str(),
+                    message.body().as_ref(),
+                    crate::desktop::default_app_keys_for_uri,
+                    crate::desktop::default_app_keys_for_mime,
+                )
+            {
+                let generation = focus_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let focus_generation = focus_generation.clone();
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    if stop.load(Ordering::Relaxed)
+                        || focus_generation.load(Ordering::SeqCst) != generation
+                    {
+                        return;
+                    }
+                    if let Some(guard) = prepare_guard(&target) {
+                        finish_focus(
+                            guard,
+                            generation,
+                            &focus_generation,
+                            &stop,
+                            Duration::from_millis(1200),
+                        );
+                    }
+                });
+            }
+        }
+        None
+    });
+    Ok(Some((conn, filter)))
 }
 pub(crate) fn is_portal_frontend(bus: &gio::DBusConnection, sender: &str, testing: bool) -> bool {
     testing
@@ -386,6 +579,7 @@ fn begin_call(
         .context("Invalid options")?;
     let mut data = json!({"app":app_metadata(&app),"parent":parent,"activationToken":opt(&options,"activation_token")});
     if method == "ChooseApplication" {
+        state.borrow().focus_generation.fetch_add(1, Ordering::SeqCst);
         data["kind"] = json!("apps");
         data["title"] = json!("Open with");
         data["filename"] = json!(opt(&options, "filename"));
@@ -497,14 +691,28 @@ fn backend(testing: bool) -> Result<()> {
         bail!("Test backend requires isolated-gui");
     }
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let focus_generation = Arc::new(AtomicU64::new(0));
     let state = Rc::new(RefCell::new(Backend {
         bus: bus.clone(),
         pending: HashMap::new(),
         testing,
+        focus_generation: focus_generation.clone(),
+        stop: stop.clone(),
     }));
-    let stop = Arc::new(AtomicBool::new(false));
     let _extra_regs = crate::portals_extra::register(&bus, testing, &stop)?;
     let _remote_regs = crate::portals_remote::register(&bus, testing)?;
+    let open_uri_monitor = if testing {
+        None
+    } else {
+        match start_open_uri_monitor(focus_generation.clone(), stop.clone()) {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                eprintln!("OpenURI focus monitor unavailable: {error:#}");
+                None
+            }
+        }
+    };
     for interface in gio::DBusNodeInfo::for_xml(XML)?.interfaces() {
         let state = state.clone();
         bus.register_object(PATH, interface)
@@ -571,6 +779,10 @@ fn backend(testing: bool) -> Result<()> {
     }
     main_loop.run();
     stop.store(true, Ordering::Relaxed);
+    if let Some((conn, filter)) = open_uri_monitor {
+        conn.remove_filter(filter);
+        let _ = conn.close_sync(gio::Cancellable::NONE);
+    }
     let mut b = state.borrow_mut();
     let handles: Vec<_> = b.pending.keys().cloned().collect();
     for h in handles {
@@ -933,4 +1145,79 @@ pub fn email(args: &[String]) -> Result<()> {
     let mut command = std::process::Command::new(&args[0]);
     command.args(&args[1..]);
     Err(command.exec().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_uri_focus_classifies_methods_and_respects_ask() {
+        let empty_opts: Options = HashMap::new();
+        let mut ask_opts: Options = HashMap::new();
+        ask_opts.insert("ask".into(), true.to_variant());
+
+        let uri_body = ("", "https://example.com", empty_opts.clone()).to_variant();
+        assert_eq!(
+            open_uri_focus_with(
+                "OpenURI",
+                Some(&uri_body),
+                |_| vec!["app.zen_browser.zen".into()],
+                |_| Vec::new(),
+            ),
+            Some(OpenUriFocus::App(vec!["app.zen_browser.zen".into()]))
+        );
+        assert_eq!(
+            open_uri_focus_with("OpenURI", Some(&uri_body), |_| Vec::new(), |_| Vec::new()),
+            Some(OpenUriFocus::AnyUrgent)
+        );
+
+        let uri_ask = ("", "https://example.com", ask_opts.clone()).to_variant();
+        assert_eq!(
+            open_uri_focus_with(
+                "OpenURI",
+                Some(&uri_ask),
+                |_| vec!["app.zen_browser.zen".into()],
+                |_| Vec::new(),
+            ),
+            None
+        );
+
+        let file_body = ("", 0u32, empty_opts.clone()).to_variant();
+        assert_eq!(
+            open_uri_focus_with("OpenFile", Some(&file_body), |_| Vec::new(), |_| Vec::new()),
+            Some(OpenUriFocus::AnyUrgent)
+        );
+
+        let file_ask = ("", 0u32, ask_opts).to_variant();
+        assert_eq!(
+            open_uri_focus_with("OpenFile", Some(&file_ask), |_| Vec::new(), |_| Vec::new()),
+            None
+        );
+
+        let dir_body = ("", 0u32, empty_opts.clone()).to_variant();
+        assert_eq!(
+            open_uri_focus_with(
+                "OpenDirectory",
+                Some(&dir_body),
+                |_| Vec::new(),
+                |mime| {
+                    assert_eq!(mime, "inode/directory");
+                    vec!["org.gnome.nautilus".into()]
+                },
+            ),
+            Some(OpenUriFocus::App(vec!["org.gnome.nautilus".into()]))
+        );
+
+        let scheme_body = ("https", empty_opts).to_variant();
+        assert_eq!(
+            open_uri_focus_with(
+                "SchemeSupported",
+                Some(&scheme_body),
+                |_| vec!["app.zen_browser.zen".into()],
+                |_| Vec::new(),
+            ),
+            None
+        );
+    }
 }

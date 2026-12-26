@@ -6,7 +6,9 @@ if [[ "$host_command" == distrobox-host-exec ]]; then
     host_command="${1:?Specify a host command}"
     shift
 fi
-if [[ "$host_command" != /* ]]; then
+if [[ "$host_command" == xdg-open && -x "$HOME/.local/bin/xdg-open" ]]; then
+    host_command="$HOME/.local/bin/xdg-open"
+elif [[ "$host_command" != /* ]]; then
     host_command="/usr/bin/$host_command"
 fi
 
@@ -16,7 +18,7 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 # The host-spawn service can retain a different desktop's environment. Forward
 # the calling terminal's display as well as tokens for browser activation.
 forward_env=TERM,XDG_ACTIVATION_TOKEN,DESKTOP_STARTUP_ID
-for name in DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE; do
+for name in DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE; do
     if [[ -n "${!name:-}" ]]; then
         forward_env+=",$name"
     fi
