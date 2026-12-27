@@ -276,6 +276,7 @@ local function rescueOffscreen(window)
         return
     end
     if not window.workspace or window.workspace.special then return end
+    workspaces.repairWorkspaceMonitor(window)
     if not isCompletelyOffscreen(window) then return end
     local monitor = window.monitor or hl.get_active_monitor()
     local mx, my, mw, mh = monitorRect(monitor)
@@ -312,6 +313,7 @@ hl.on("window.fullscreen", function(window)
     watchOffscreen(window)
     refresh()
 end)
+hl.on("window.open", watchOffscreen)
 hl.on("window.update_state", watchOffscreen)
 hl.on("window.close", function(window)
     if window then

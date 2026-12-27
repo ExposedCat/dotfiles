@@ -32,7 +32,25 @@ function M.list(monitor)
     return result
 end
 
+-- Hyprland's X11 ConfigureRequest/geometry path reassigns m_workspace directly
+-- when a floating window moves closer to another monitor, leaving m_monitor and
+-- the layout space on the old monitor and pinning the orphan workspace alive.
+function M.repairWorkspaceMonitor(window)
+    local workspace, monitor = window and window.workspace, window and window.monitor
+    if not window or not window.mapped or window.pinned or not workspace or workspace.special
+        or not monitor or not workspace.monitor or workspace.monitor.name == monitor.name then
+        return false
+    end
+    local dest = monitor.active_workspace
+    if not dest or not dest.id or dest.id == workspace.id then return false end
+    hl.dispatch(hl.dsp.window.move({ window = window, workspace = dest.id, follow = false }))
+    return true
+end
+
 local function reconcile()
+    for _, window in ipairs(hl.get_windows()) do
+        M.repairWorkspaceMonitor(window)
+    end
     local used, desired = {}, {}
     for _, workspace in ipairs(hl.get_workspaces()) do
         if workspace.id then used[workspace.id] = true end
