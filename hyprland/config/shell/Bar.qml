@@ -100,8 +100,8 @@ PanelWindow {
     Timer { id: unload; interval: 120000; onTriggered: { const keep = {}; for (const name of ["launcher", "media", "mixer"]) if (bar.retained[name]) keep[name] = true; bar.retained = keep; } }
     property real paneWidth: 620
     property real paneHeight: 480
-    property real calendarWidth: 1160
-    property real calendarHeight: 560
+    property real calendarWidth: 1358
+    property real calendarHeight: 1386
     readonly property int calendarInset: 20
     property real mediaHeight: 240
     property real systemHeight: 540

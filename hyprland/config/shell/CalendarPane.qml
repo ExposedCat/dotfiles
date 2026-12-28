@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 
 Flickable {
@@ -14,22 +15,46 @@ Flickable {
     readonly property bool showSidebar: agenda.configured
     readonly property bool showClocks: agenda.clocks.length > 0
     readonly property bool showCalendarWarning: agenda.unavailable && (agenda.eventsOn(selectedKey).length > 0 || agenda.eventsOn(nextKey).length > 0)
-    property bool yearMode: shell.fixture && !!shell.fixtureData.calendarYearMode
+    property bool yearMode: shell.fixture && shell.fixtureData.calendarYearMode !== undefined ? !!shell.fixtureData.calendarYearMode : true
     property date activeMonth: new Date(agenda.selectedDate.getFullYear(), agenda.selectedDate.getMonth(), 1)
-    property Item hoveredEvent: null
+    readonly property int monthColumns: 3
+    readonly property int monthRows: Math.ceil(agenda.monthCount / monthColumns)
+    readonly property int cardGap: 12
+    readonly property int cardPadding: 12
+    readonly property real clocksAllowance: showClocks ? clocksBar.implicitHeight + 14 : 0
+    readonly property real mainHeightBudget: Math.max(240, root.heightBudget - clocksAllowance)
+    readonly property real gridHeightBudget: Math.max(240, mainHeightBudget - 54)
+    readonly property real monthScale: Math.max(0.5, Math.min(1,
+        gridHeightBudget / (310 * monthRows + cardGap * (monthRows - 1))))
+    readonly property int monthGap: Math.floor(cardGap * monthScale)
+    readonly property int monthPadding: Math.floor(cardPadding * monthScale)
+    readonly property int cardRadius: Math.max(14, Math.round(22 * monthScale))
+    readonly property int daySpacing: Math.max(1, Math.floor(2 * monthScale))
+    readonly property int monthHeadingHeight: Math.floor(34 * monthScale)
+    readonly property int weekdayHeight: Math.floor(22 * monthScale)
+    readonly property int monthHeadingSpacing: Math.floor(6 * monthScale)
+    readonly property int preferredGridWidth: 286 * monthColumns + monthGap * (monthColumns - 1)
+    readonly property int minimumGridWidth: 211 * monthColumns + monthGap * (monthColumns - 1)
     readonly property int desiredWidth: yearMode
-        ? (showSidebar ? 1580 : 1160)
+        ? ((showSidebar ? preferredGridWidth + 16 + 420 : preferredGridWidth) + 40)
         : (showSidebar ? 1160 : 640)
     readonly property real leftWidth: showSidebar
         ? (yearMode
-            ? Math.max(480, Math.min(Math.round((width - 16) * 0.70), width - 16 - 420))
+            ? Math.max(minimumGridWidth, Math.min(preferredGridWidth, width - 16 - 360))
             : Math.round((width - 16) * 0.55))
         : width
-    readonly property real clocksAllowance: showClocks ? clocksBar.implicitHeight + 14 : 0
-    readonly property real mainHeightBudget: Math.max(240, root.heightBudget - clocksAllowance)
-    readonly property real mainHeight: Math.min(mainHeightBudget,
-        root.yearMode ? yearLoader.implicitHeight : monthCard.implicitHeight)
-    readonly property real panelHeight: mainHeight + clocksAllowance
+    readonly property real mainHeight: yearMode ? yearCol.implicitHeight : monthCard.implicitHeight
+    readonly property real panelHeight: Math.min(root.heightBudget, mainHeight + clocksAllowance)
+    property date transitionStart: agenda.rangeStart
+    property int monthDirection: 0
+    property real monthProgress: 0
+    property var pendingMoves: []
+    property date singleFromMonth: activeMonth
+    property int singleDirection: 0
+    property real singleProgress: 0
+    property var singlePendingMoves: []
+    property bool suppressCellBehavior: false
+    property Item hoveredEvent: null
     readonly property var hoveredSpan: {
         if (!hoveredEvent) return null;
         const event = hoveredEvent.modelData;
@@ -40,7 +65,7 @@ Flickable {
 
     implicitHeight: panelHeight
     contentWidth: width
-    contentHeight: panelHeight
+    contentHeight: outerCol.implicitHeight
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
@@ -51,60 +76,160 @@ Flickable {
         eventsFlick.contentY = 0;
     }
     onEnabledChanged: {
-        if (!enabled) hoveredEvent = null;
+        if (!enabled) {
+            hoveredEvent = null;
+            pendingMoves = [];
+            singlePendingMoves = [];
+        }
     }
 
-    function ensureYearLoaded(year) {
-        if (agenda.rangeStart.getFullYear() !== year || agenda.rangeStart.getMonth() !== 0)
-            agenda.rangeStart = new Date(year, 0, 1);
+    function ensureMonthLoaded(monthFirst) {
+        const start = agenda.rangeStart;
+        const end = agenda.monthOffset(start, agenda.monthCount);
+        if (monthFirst < start || monthFirst >= end)
+            agenda.rangeStart = new Date(monthFirst.getFullYear(), 0, 1);
     }
 
-    function stepMonth(delta) {
+    function moveMonth(direction) {
+        if (monthDirection) {
+            pendingMoves.push(direction);
+            return;
+        }
+        hoveredEvent = null;
+        transitionStart = agenda.rangeStart;
+        monthDirection = direction;
+        agenda.rangeStart = agenda.monthOffset(transitionStart, direction);
+        monthTransition.start();
+    }
+
+    function stepSingleMonth(delta) {
+        if (singleDirection) {
+            singlePendingMoves.push(delta);
+            return;
+        }
         hoveredEvent = null;
         const next = agenda.monthOffset(activeMonth, delta);
+        singleFromMonth = activeMonth;
         activeMonth = next;
-        ensureYearLoaded(next.getFullYear());
+        singleDirection = delta > 0 ? 1 : -1;
+        ensureMonthLoaded(next);
+        singleTransition.start();
     }
 
-    function stepYear(delta) {
-        hoveredEvent = null;
-        const nextYear = agenda.rangeStart.getFullYear() + delta;
-        ensureYearLoaded(nextYear);
-        activeMonth = new Date(nextYear, activeMonth.getMonth(), 1);
+    function slideSingleTo(targetMonth) {
+        if (targetMonth.getFullYear() === activeMonth.getFullYear() && targetMonth.getMonth() === activeMonth.getMonth())
+            return;
+        singleTransition.stop();
+        singlePendingMoves = [];
+        singleFromMonth = activeMonth;
+        singleDirection = targetMonth > activeMonth ? 1 : -1;
+        activeMonth = targetMonth;
+        ensureMonthLoaded(targetMonth);
+        singleTransition.start();
     }
 
     function goToday() {
         hoveredEvent = null;
         const now = shell.clock.date;
-        ensureYearLoaded(now.getFullYear());
-        activeMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const nowMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        if (yearMode) {
+            pendingMoves = [];
+            const targetStart = new Date(now.getFullYear(), 0, 1);
+            const diff = (targetStart.getFullYear() - agenda.rangeStart.getFullYear()) * 12
+                + (targetStart.getMonth() - agenda.rangeStart.getMonth());
+            if (Math.abs(diff) === 1 && !monthDirection) {
+                moveMonth(diff);
+            } else {
+                monthTransition.stop();
+                monthProgress = 0;
+                monthDirection = 0;
+                agenda.rangeStart = targetStart;
+            }
+            activeMonth = nowMonth;
+        } else {
+            slideSingleTo(nowMonth);
+        }
         agenda.selectDate(now);
     }
 
     function selectDay(date) {
-        ensureYearLoaded(date.getFullYear());
-        activeMonth = new Date(date.getFullYear(), date.getMonth(), 1);
+        if (yearMode) {
+            const start = agenda.rangeStart;
+            if (date < start) moveMonth(-1);
+            else if (date >= agenda.monthOffset(start, agenda.monthCount)) moveMonth(1);
+            activeMonth = new Date(date.getFullYear(), date.getMonth(), 1);
+        } else {
+            const targetMonth = new Date(date.getFullYear(), date.getMonth(), 1);
+            if (targetMonth.getFullYear() !== activeMonth.getFullYear() || targetMonth.getMonth() !== activeMonth.getMonth())
+                slideSingleTo(targetMonth);
+            ensureMonthLoaded(targetMonth);
+        }
         agenda.selectDate(date);
     }
 
-    function openMonth(year, month) {
+    function openMonth(first) {
         hoveredEvent = null;
-        ensureYearLoaded(year);
-        activeMonth = new Date(year, month, 1);
+        singleTransition.stop();
+        singleProgress = 0;
+        singleDirection = 0;
+        singlePendingMoves = [];
+        activeMonth = new Date(first.getFullYear(), first.getMonth(), 1);
+        ensureMonthLoaded(activeMonth);
         yearMode = false;
     }
 
     function toggleYearMode() {
         hoveredEvent = null;
-        if (!yearMode) ensureYearLoaded(activeMonth.getFullYear());
-        yearMode = !yearMode;
+        if (yearMode) {
+            singleTransition.stop();
+            singleProgress = 0;
+            singleDirection = 0;
+            singlePendingMoves = [];
+            activeMonth = new Date(agenda.selectedDate.getFullYear(), agenda.selectedDate.getMonth(), 1);
+            yearMode = false;
+        } else {
+            ensureMonthLoaded(activeMonth);
+            yearMode = true;
+        }
     }
 
-    function monthDays(first, compact) {
+    function rangeHeading() {
+        const first = agenda.rangeStart;
+        const last = agenda.monthOffset(first, agenda.monthCount - 1);
+        return first.getFullYear() === last.getFullYear()
+            ? String(first.getFullYear())
+            : first.getFullYear() + " – " + last.getFullYear();
+    }
+
+    function monthDays(first) {
         const start = (first.getDay() + 6) % 7;
-        const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-        const count = compact ? 42 : (start + daysInMonth <= 35 ? 35 : 42);
-        return Array.from({length: count}, (_, i) => new Date(first.getFullYear(), first.getMonth(), 1 - start + i));
+        return Array.from({length: 42}, (_, i) => new Date(first.getFullYear(), first.getMonth(), 1 - start + i));
+    }
+
+    NumberAnimation {
+        id: monthTransition
+        target: root; property: "monthProgress"
+        from: 0; to: 1; duration: 220; easing.type: Easing.InOutCubic
+        onFinished: {
+            root.suppressCellBehavior = true;
+            root.monthProgress = 0;
+            root.monthDirection = 0;
+            Qt.callLater(() => { root.suppressCellBehavior = false; });
+            if (root.pendingMoves.length) root.moveMonth(root.pendingMoves.shift());
+        }
+    }
+
+    NumberAnimation {
+        id: singleTransition
+        target: root; property: "singleProgress"
+        from: 0; to: 1; duration: 220; easing.type: Easing.InOutCubic
+        onFinished: {
+            root.suppressCellBehavior = true;
+            root.singleProgress = 0;
+            root.singleDirection = 0;
+            Qt.callLater(() => { root.suppressCellBehavior = false; });
+            if (root.singlePendingMoves.length) root.stepSingleMonth(root.singlePendingMoves.shift());
+        }
     }
 
     function isDayHighlighted(date) {
@@ -176,7 +301,6 @@ Flickable {
             Layout.maximumHeight: root.mainHeight
             spacing: 16
 
-            // ============ LEFT: 1M BENTO MONTH OR 12M YEAR BENTO ============
             Item {
                 id: leftColumn
                 Layout.preferredWidth: root.leftWidth
@@ -185,9 +309,357 @@ Flickable {
                 Layout.preferredHeight: root.mainHeight
                 Layout.maximumHeight: root.mainHeight
                 Layout.alignment: Qt.AlignTop
-                implicitHeight: root.yearMode ? yearLoader.implicitHeight : monthCard.implicitHeight
 
-                // --- 1. BENTO MONTH (DEFAULT) ---
+                ColumnLayout {
+                    id: yearCol
+                    width: parent.width
+                    visible: root.yearMode
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        NavIcon {
+                            size: 42
+                            iconName: "chevron-left"
+                            hintText: "Previous month"
+                            onClicked: root.moveMonth(-1)
+                        }
+
+                        Text {
+                            text: root.rangeHeading()
+                            font.family: root.theme.fontFamily
+                            font.features: root.theme.textFont.features
+                            font.pixelSize: 30
+                            font.weight: Font.Bold
+                            color: root.theme.primary
+                        }
+
+                        NavIcon {
+                            size: 42
+                            iconName: "chevron-right"
+                            hintText: "Next month"
+                            onClicked: root.moveMonth(1)
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            implicitWidth: yearTodayLbl.implicitWidth + 28
+                            implicitHeight: 42
+                            radius: yearTodayMouse.containsMouse ? 14 : 21
+                            color: yearTodayMouse.containsMouse ? root.theme.primaryContainer : root.theme.surfaceContainerHighest
+                            Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                            Behavior on color { ColorAnimation { duration: 130 } }
+                            Text {
+                                id: yearTodayLbl
+                                anchors.centerIn: parent
+                                text: "Today"
+                                font.family: root.theme.fontFamily
+                                font.pixelSize: 19
+                                font.weight: Font.DemiBold
+                                color: yearTodayMouse.containsMouse ? root.theme.primaryContainerInk : root.theme.overviewInk
+                            }
+                            MouseArea {
+                                id: yearTodayMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.goToday()
+                            }
+                        }
+
+                        Rectangle {
+                            implicitWidth: yearModeLbl.implicitWidth + 28
+                            implicitHeight: 42
+                            radius: yearModeMouse.containsMouse ? 14 : 21
+                            color: yearModeMouse.containsMouse ? root.theme.primary : root.theme.primaryContainer
+                            Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                            Behavior on color { ColorAnimation { duration: 130 } }
+                            Text {
+                                id: yearModeLbl
+                                anchors.centerIn: parent
+                                text: "Month"
+                                font.family: root.theme.fontFamily
+                                font.pixelSize: 19
+                                font.weight: Font.DemiBold
+                                color: yearModeMouse.containsMouse ? root.theme.primaryInk : root.theme.primaryContainerInk
+                            }
+                            MouseArea {
+                                id: yearModeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.toggleYearMode()
+                            }
+                        }
+                    }
+
+                    Item {
+                        id: monthGrid
+                        readonly property real monthWidth: (width - root.monthGap * (root.monthColumns - 1)) / root.monthColumns
+                        readonly property real columnStride: monthWidth + root.monthGap
+                        readonly property int cellHeight: Math.max(Math.floor(28 * root.monthScale),
+                            Math.min(Math.floor(35 * root.monthScale), Math.floor((monthWidth - 2 * root.monthPadding - 6 * root.daySpacing) / 7)))
+                        readonly property int monthHeight: 2 * root.monthPadding + root.monthHeadingHeight
+                            + root.monthHeadingSpacing + root.weekdayHeight + 6 * (cellHeight + root.daySpacing)
+                        readonly property int rowStride: monthHeight + root.monthGap
+                        Layout.fillWidth: true
+                        implicitHeight: rowStride * root.monthRows - root.monthGap
+
+                        function slotX(slot) {
+                            const column = slot < 0 ? -1 : slot >= root.agenda.monthCount ? root.monthColumns : slot % root.monthColumns;
+                            return column * columnStride;
+                        }
+
+                        function slotY(slot) {
+                            const row = Math.max(0, Math.min(root.monthRows - 1, Math.floor(slot / root.monthColumns)));
+                            return row * rowStride;
+                        }
+
+                        function fromSlot(index) { return index - (root.monthDirection < 0 ? 1 : 0); }
+                        function toSlot(index) { return index - (root.monthDirection > 0 ? 1 : 0); }
+
+                        function slidePosition(index) {
+                            const from = fromSlot(index), to = toSlot(index), progress = root.monthProgress;
+                            return Qt.point(Math.round(slotX(from) * (1 - progress) + slotX(to) * progress),
+                                Math.round(slotY(from) * (1 - progress) + slotY(to) * progress));
+                        }
+
+                        Item {
+                            anchors.fill: parent
+                            clip: true
+
+                            Item {
+                                id: stationaryMonths
+                                anchors.fill: parent
+                                layer.enabled: root.monthDirection !== 0
+                                layer.effect: MultiEffect {
+                                    autoPaddingEnabled: false
+                                    maskEnabled: true
+                                    maskInverted: true
+                                    maskSource: crossingMask
+                                }
+                                Repeater {
+                                    id: months
+                                    model: root.agenda.monthCount + 1
+                                    Item {
+                                        id: month
+                                        required property int index
+                                        readonly property bool crossesRow: index > 0 && index < root.agenda.monthCount && index % root.monthColumns === 0
+                                        readonly property int edgeSlot: root.monthProgress < 0.5 ? monthGrid.fromSlot(index) : monthGrid.toSlot(index)
+                                        readonly property point slidePoint: monthGrid.slidePosition(index)
+                                        readonly property date first: root.agenda.monthOffset(root.monthDirection > 0 ? root.transitionStart : root.agenda.rangeStart, index)
+                                        readonly property int cellHeight: monthGrid.cellHeight
+                                        readonly property bool showPreviousDays: edgeSlot === 0
+                                        readonly property bool showNextDays: edgeSlot === root.agenda.monthCount - 1
+                                        readonly property int todayYear: root.shell.clock.date.getFullYear()
+                                        readonly property int todayMonth: root.shell.clock.date.getMonth()
+                                        readonly property bool isCurrentMonth: first.getFullYear() === todayYear && first.getMonth() === todayMonth
+                                        readonly property bool isPastMonth: first.getFullYear() < todayYear || (first.getFullYear() === todayYear && first.getMonth() < todayMonth)
+                                        readonly property int dayFontSize: Math.max(12, Math.min(18, Math.round(cellHeight * 0.50)))
+                                        readonly property int dotSize: Math.max(3, Math.min(5, Math.floor(cellHeight / 8)))
+                                        readonly property var days: root.monthDays(first)
+                                        parent: root.monthDirection && crossesRow ? crossingMonths : stationaryMonths
+                                        x: slidePoint.x
+                                        y: slidePoint.y
+                                        width: monthGrid.monthWidth
+                                        height: monthGrid.monthHeight
+                                        visible: x < monthGrid.width && x + width > 0
+                                        enabled: !root.monthDirection
+                                        opacity: month.isPastMonth ? 0.72 : 1
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: root.cardRadius
+                                            color: month.isCurrentMonth ? root.theme.primaryContainer : root.theme.surfaceContainerHigh
+                                        }
+
+                                        ColumnLayout {
+                                            anchors { fill: parent; margins: root.monthPadding }
+                                            spacing: root.monthHeadingSpacing
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: root.monthHeadingHeight
+                                                radius: 10
+                                                color: miniTitleMouse.containsMouse ? Qt.alpha(root.theme.overviewInk, 0.1) : "transparent"
+
+                                                RowLayout {
+                                                    anchors { fill: parent; leftMargin: 6; rightMargin: 6 }
+                                                    Text {
+                                                        text: Qt.formatDateTime(month.first, "MMMM yyyy")
+                                                        font.family: root.theme.fontFamily
+                                                        font.features: root.theme.textFont.features
+                                                        font.pixelSize: Math.max(14, Math.round(19 * root.monthScale))
+                                                        font.weight: Font.Bold
+                                                        color: month.isCurrentMonth ? root.theme.primary : root.theme.overviewInk
+                                                    }
+                                                    Item { Layout.fillWidth: true }
+                                                    Text {
+                                                        visible: miniTitleMouse.containsMouse
+                                                        text: "↗"
+                                                        font.family: root.theme.fontFamily
+                                                        font.pixelSize: Math.max(13, Math.round(16 * root.monthScale))
+                                                        color: root.theme.primary
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: miniTitleMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: root.openMonth(month.first)
+                                                }
+                                            }
+
+                                            GridLayout {
+                                                Layout.fillWidth: true
+                                                columns: 7
+                                                columnSpacing: root.daySpacing
+                                                rowSpacing: root.daySpacing
+                                                uniformCellWidths: true
+
+                                                Repeater {
+                                                    model: ["M", "T", "W", "T", "F", "S", "S"]
+                                                    Text {
+                                                        required property int index
+                                                        required property string modelData
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: root.weekdayHeight
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                        text: modelData
+                                                        font.family: root.theme.fontFamily
+                                                        font.pixelSize: Math.max(11, month.dayFontSize - 2)
+                                                        font.weight: Font.DemiBold
+                                                        color: index >= 5 ? root.theme.tertiary : Qt.alpha(root.theme.overviewSecondary, 0.72)
+                                                    }
+                                                }
+
+                                                Repeater {
+                                                    model: month.days
+                                                    Item {
+                                                        id: day
+                                                        required property int index
+                                                        required property date modelData
+                                                        readonly property string key: root.agenda.dayKey(modelData)
+                                                        readonly property bool inMonth: modelData.getMonth() === month.first.getMonth()
+                                                        readonly property bool shown: inMonth || (modelData < month.first ? month.showPreviousDays : month.showNextDays)
+                                                        readonly property bool isToday: inMonth && key === root.todayKey
+                                                        readonly property bool isSelected: inMonth && key === root.selectedKey
+                                                        readonly property bool isSpan: inMonth && root.isDayHighlighted(modelData)
+                                                        readonly property int eventCount: inMonth ? root.agenda.eventsOn(key).length : 0
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: month.cellHeight
+                                                        opacity: shown ? (inMonth ? 1 : 0.35) : 0
+                                                        enabled: shown
+                                                        Accessible.ignored: !shown
+
+                                                        Rectangle {
+                                                            anchors.centerIn: parent
+                                                            width: Math.min(parent.width, month.cellHeight)
+                                                            height: width
+                                                            radius: day.isSelected || day.isSpan ? Math.round(width * 0.3) : width / 2
+                                                            color: day.isSelected ? root.theme.primary
+                                                                : day.isSpan ? root.theme.secondaryRole
+                                                                : dayHover.hovered ? Qt.alpha(root.theme.overviewInk, 0.14)
+                                                                : "transparent"
+                                                            border.width: day.isToday && !day.isSelected ? 1.5 : 0
+                                                            border.color: root.theme.primary
+                                                            Behavior on radius {
+                                                                enabled: !root.monthDirection && !root.suppressCellBehavior
+                                                                NumberAnimation { duration: 180; easing.type: Easing.OutBack }
+                                                            }
+                                                            Behavior on color {
+                                                                enabled: !root.monthDirection && !root.suppressCellBehavior
+                                                                ColorAnimation { duration: 120 }
+                                                            }
+                                                        }
+
+                                                        Column {
+                                                            anchors.centerIn: parent
+                                                            spacing: 1
+
+                                                            Text {
+                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                text: day.modelData.getDate()
+                                                                font.family: root.theme.fontFamily
+                                                                font.features: root.theme.textFont.features
+                                                                font.pixelSize: month.dayFontSize
+                                                                font.weight: day.isSelected || day.isToday || day.eventCount > 0 ? Font.Bold : Font.Normal
+                                                                color: day.isSelected ? root.theme.primaryInk
+                                                                    : day.isSpan ? root.theme.secondaryInk
+                                                                    : day.isToday ? root.theme.primary
+                                                                    : month.isCurrentMonth ? root.theme.primaryContainerInk
+                                                                    : root.theme.overviewInk
+                                                            }
+
+                                                            Row {
+                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                height: month.dotSize
+                                                                spacing: 2
+                                                                Repeater {
+                                                                    model: day.eventCount < 4 ? day.eventCount : 0
+                                                                    Rectangle {
+                                                                        required property int index
+                                                                        width: month.dotSize
+                                                                        height: month.dotSize
+                                                                        radius: width / 2
+                                                                        color: day.isSelected ? root.theme.primaryInk
+                                                                            : day.isSpan ? root.theme.secondaryInk
+                                                                            : index % 2 === 0 ? root.theme.tertiary : root.theme.secondaryRole
+                                                                    }
+                                                                }
+                                                                Rectangle {
+                                                                    visible: day.eventCount >= 4
+                                                                    width: month.dotSize * 3
+                                                                    height: month.dotSize
+                                                                    radius: height / 2
+                                                                    color: day.isSelected ? root.theme.primaryInk
+                                                                        : day.isSpan ? root.theme.secondaryInk
+                                                                        : root.theme.tertiary
+                                                                }
+                                                            }
+                                                        }
+
+                                                        HoverHandler { id: dayHover; cursorShape: Qt.PointingHandCursor }
+                                                        TapHandler { onTapped: root.selectDay(day.modelData) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                id: crossingMask
+                                anchors.fill: parent
+                                visible: false
+                                layer.enabled: root.monthDirection !== 0
+                                Repeater {
+                                    model: root.monthRows - 1
+                                    Rectangle {
+                                        required property int index
+                                        readonly property point slidePoint: monthGrid.slidePosition((index + 1) * root.monthColumns)
+                                        x: slidePoint.x - root.daySpacing
+                                        y: slidePoint.y - root.daySpacing
+                                        width: monthGrid.monthWidth + 2 * root.daySpacing
+                                        height: monthGrid.monthHeight + 2 * root.daySpacing
+                                        radius: root.cardRadius + root.daySpacing
+                                        color: "white"
+                                    }
+                                }
+                            }
+
+                            Item { id: crossingMonths; anchors.fill: parent }
+                        }
+                    }
+                }
+
                 Rectangle {
                     id: monthCard
                     width: parent.width
@@ -216,7 +688,6 @@ Flickable {
                                     color: root.theme.overviewInk
                                 }
                                 Rectangle {
-                                    id: yearHeadingPill
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: yearHeadingText.implicitWidth + 18
                                     height: 42
@@ -246,27 +717,68 @@ Flickable {
 
                             Item { Layout.fillWidth: true }
 
-                            NavPill {
-                                label: "Today"
-                                onClicked: root.goToday()
+                            Rectangle {
+                                implicitWidth: monthTodayLbl.implicitWidth + 28
+                                implicitHeight: 42
+                                radius: monthTodayMouse.containsMouse ? 14 : 21
+                                color: monthTodayMouse.containsMouse ? root.theme.primaryContainer : root.theme.surfaceContainerHighest
+                                Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                                Behavior on color { ColorAnimation { duration: 130 } }
+                                Text {
+                                    id: monthTodayLbl
+                                    anchors.centerIn: parent
+                                    text: "Today"
+                                    font.family: root.theme.fontFamily
+                                    font.pixelSize: 19
+                                    font.weight: Font.DemiBold
+                                    color: monthTodayMouse.containsMouse ? root.theme.primaryContainerInk : root.theme.overviewInk
+                                }
+                                MouseArea {
+                                    id: monthTodayMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.goToday()
+                                }
                             }
 
-                            NavPill {
-                                label: "Year"
-                                accent: true
-                                onClicked: root.toggleYearMode()
+                            Rectangle {
+                                implicitWidth: monthYearLbl.implicitWidth + 28
+                                implicitHeight: 42
+                                radius: monthYearMouse.containsMouse ? 14 : 21
+                                color: monthYearMouse.containsMouse ? root.theme.primary : root.theme.primaryContainer
+                                Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                                Behavior on color { ColorAnimation { duration: 130 } }
+                                Text {
+                                    id: monthYearLbl
+                                    anchors.centerIn: parent
+                                    text: "Year"
+                                    font.family: root.theme.fontFamily
+                                    font.pixelSize: 19
+                                    font.weight: Font.DemiBold
+                                    color: monthYearMouse.containsMouse ? root.theme.primaryInk : root.theme.primaryContainerInk
+                                }
+                                MouseArea {
+                                    id: monthYearMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggleYearMode()
+                                }
                             }
 
                             NavIcon {
+                                size: 42
                                 iconName: "chevron-left"
                                 hintText: "Previous month"
-                                onClicked: root.stepMonth(-1)
+                                onClicked: root.stepSingleMonth(-1)
                             }
 
                             NavIcon {
+                                size: 42
                                 iconName: "chevron-right"
                                 hintText: "Next month"
-                                onClicked: root.stepMonth(1)
+                                onClicked: root.stepSingleMonth(1)
                             }
                         }
 
@@ -274,7 +786,6 @@ Flickable {
                             Layout.fillWidth: true
                             columns: 7
                             columnSpacing: 4
-                            rowSpacing: 6
                             uniformCellWidths: true
 
                             Repeater {
@@ -293,102 +804,129 @@ Flickable {
                                     color: index >= 5 ? root.theme.tertiary : root.theme.overviewSecondary
                                 }
                             }
+                        }
+
+                        Item {
+                            id: singleClip
+                            Layout.fillWidth: true
+                            implicitHeight: 6 * 64 + 5 * 6
+                            clip: true
 
                             Repeater {
-                                model: root.monthDays(root.activeMonth)
-                                Item {
-                                    id: dayCell
+                                model: 2
+                                GridLayout {
+                                    id: singleSlide
                                     required property int index
-                                    required property date modelData
-                                    readonly property string key: root.agenda.dayKey(modelData)
-                                    readonly property bool inMonth: modelData.getMonth() === root.activeMonth.getMonth()
-                                    readonly property bool isWeekend: (index % 7) >= 5
-                                    readonly property bool isToday: key === root.todayKey
-                                    readonly property bool isSelected: key === root.selectedKey
-                                    readonly property bool isSpan: inMonth && root.isDayHighlighted(modelData)
-                                    readonly property int eventCount: inMonth ? root.agenda.eventsOn(key).length : 0
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 64
+                                    readonly property bool isIncoming: index === 1
+                                    readonly property date slideMonth: root.singleDirection === 0
+                                        ? root.activeMonth
+                                        : (isIncoming ? root.activeMonth : root.singleFromMonth)
+                                    readonly property real stride: singleClip.width + 16
+                                    visible: !isIncoming || root.singleDirection !== 0
+                                    width: singleClip.width
+                                    height: singleClip.height
+                                    x: root.singleDirection === 0 ? 0
+                                        : Math.round((isIncoming
+                                            ? root.singleDirection * (1 - root.singleProgress)
+                                            : -root.singleDirection * root.singleProgress) * stride)
+                                    columns: 7
+                                    columnSpacing: 4
+                                    rowSpacing: 6
+                                    uniformCellWidths: true
 
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: Math.min(parent.width, 60)
-                                        height: 60
-                                        radius: dayCell.isSelected || dayCell.isSpan ? 18 : 30
-                                        color: dayCell.isSelected ? root.theme.primary
-                                            : dayCell.isSpan ? root.theme.primaryContainer
-                                            : dayMouse.containsMouse ? root.theme.surfaceContainerHighest
-                                            : root.theme.surfaceContainerHigh
-                                        border.width: dayCell.isToday && !dayCell.isSelected && !dayCell.isSpan ? 2 : 0
-                                        border.color: root.theme.primary
-                                        Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
-                                        Behavior on color { ColorAnimation { duration: 120 } }
-                                    }
+                                    Repeater {
+                                        model: singleSlide.visible ? root.monthDays(singleSlide.slideMonth) : []
+                                        Item {
+                                            id: dayCell
+                                            required property int index
+                                            required property date modelData
+                                            readonly property string key: root.agenda.dayKey(modelData)
+                                            readonly property bool inMonth: modelData.getMonth() === singleSlide.slideMonth.getMonth()
+                                            readonly property bool isWeekend: (index % 7) >= 5
+                                            readonly property bool isToday: key === root.todayKey
+                                            readonly property bool isSelected: key === root.selectedKey
+                                            readonly property bool isSpan: inMonth && root.isDayHighlighted(modelData)
+                                            readonly property int eventCount: inMonth ? root.agenda.eventsOn(key).length : 0
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 64
 
-                                    Column {
-                                        anchors.centerIn: parent
-                                        spacing: 4
-                                        opacity: dayCell.inMonth ? 1 : 0.3
-
-                                        Text {
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            text: dayCell.modelData.getDate()
-                                            font.family: root.theme.fontFamily
-                                            font.features: root.theme.textFont.features
-                                            font.pixelSize: 22
-                                            font.weight: dayCell.isSelected || dayCell.isToday ? Font.Bold : Font.DemiBold
-                                            color: dayCell.isSelected ? root.theme.primaryInk
-                                                : dayCell.isSpan ? root.theme.primaryContainerInk
-                                                : dayCell.isToday ? root.theme.primary
-                                                : dayCell.isWeekend ? root.theme.tertiary
-                                                : root.theme.overviewInk
-                                        }
-
-                                        Row {
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            height: 6
-                                            spacing: 4
-                                            Repeater {
-                                                model: dayCell.eventCount < 4 ? dayCell.eventCount : 0
-                                                Rectangle {
-                                                    required property int index
-                                                    width: 6; height: 6; radius: 3
-                                                    color: dayCell.isSelected ? root.theme.primaryInk
-                                                        : index % 2 === 0 ? root.theme.tertiary : root.theme.secondaryRole
+                                            Rectangle {
+                                                anchors.centerIn: parent
+                                                width: Math.min(parent.width, 60)
+                                                height: 60
+                                                radius: dayCell.isSelected || dayCell.isSpan ? 18 : 30
+                                                color: dayCell.isSelected ? root.theme.primary
+                                                    : dayCell.isSpan ? root.theme.primaryContainer
+                                                    : dayMouse.containsMouse ? root.theme.surfaceContainerHighest
+                                                    : root.theme.surfaceContainerHigh
+                                                border.width: dayCell.isToday && !dayCell.isSelected && !dayCell.isSpan ? 2 : 0
+                                                border.color: root.theme.primary
+                                                Behavior on radius {
+                                                    enabled: !root.singleDirection && !root.suppressCellBehavior
+                                                    NumberAnimation { duration: 180; easing.type: Easing.OutBack }
+                                                }
+                                                Behavior on color {
+                                                    enabled: !root.singleDirection && !root.suppressCellBehavior
+                                                    ColorAnimation { duration: 120 }
                                                 }
                                             }
-                                            Rectangle {
-                                                visible: dayCell.eventCount >= 4
-                                                width: 18; height: 5; radius: 3
-                                                color: dayCell.isSelected ? root.theme.primaryInk : root.theme.tertiary
+
+                                            Column {
+                                                anchors.centerIn: parent
+                                                spacing: 4
+                                                opacity: dayCell.inMonth ? 1 : 0.3
+
+                                                Text {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    text: dayCell.modelData.getDate()
+                                                    font.family: root.theme.fontFamily
+                                                    font.features: root.theme.textFont.features
+                                                    font.pixelSize: 22
+                                                    font.weight: dayCell.isSelected || dayCell.isToday ? Font.Bold : Font.DemiBold
+                                                    color: dayCell.isSelected ? root.theme.primaryInk
+                                                        : dayCell.isSpan ? root.theme.primaryContainerInk
+                                                        : dayCell.isToday ? root.theme.primary
+                                                        : dayCell.isWeekend ? root.theme.tertiary
+                                                        : root.theme.overviewInk
+                                                }
+
+                                                Row {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    height: 6
+                                                    spacing: 4
+                                                    Repeater {
+                                                        model: dayCell.eventCount < 4 ? dayCell.eventCount : 0
+                                                        Rectangle {
+                                                            required property int index
+                                                            width: 6; height: 6; radius: 3
+                                                            color: dayCell.isSelected ? root.theme.primaryInk
+                                                                : index % 2 === 0 ? root.theme.tertiary : root.theme.secondaryRole
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        visible: dayCell.eventCount >= 4
+                                                        width: 18; height: 5; radius: 3
+                                                        color: dayCell.isSelected ? root.theme.primaryInk : root.theme.tertiary
+                                                    }
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: dayMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.selectDay(dayCell.modelData)
                                             }
                                         }
-                                    }
-
-                                    MouseArea {
-                                        id: dayMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.selectDay(dayCell.modelData)
                                     }
                                 }
                             }
                         }
                     }
                 }
-
-                // --- 3. YEAR BENTO (12 MONTHS, ON-DEMAND) ---
-                Loader {
-                    id: yearLoader
-                    width: parent.width
-                    active: root.yearMode
-                    visible: root.yearMode
-                    sourceComponent: yearComponent
-                }
             }
 
-            // ============ RIGHT: DATE HERO + FULL-HEIGHT SCROLLABLE AGENDA ============
             ColumnLayout {
                 id: sidebar
                 Layout.fillWidth: true
@@ -399,7 +937,6 @@ Flickable {
                 visible: root.showSidebar
                 spacing: 12
 
-                // Date Hero Card
                 Rectangle {
                     id: heroCard
                     Layout.fillWidth: true
@@ -472,7 +1009,6 @@ Flickable {
                     }
                 }
 
-                // Scrollable Segmented Events List (bounded strictly to calendar height)
                 Flickable {
                     id: eventsFlick
                     Layout.fillWidth: true
@@ -499,7 +1035,6 @@ Flickable {
                             onHoveredChanged: { if (!hovered) root.hoveredEvent = null; }
                         }
 
-                        // Empty message for selected day
                         Rectangle {
                             Layout.fillWidth: true
                             visible: eventsCol.selectedEvents.length === 0
@@ -517,7 +1052,6 @@ Flickable {
                             }
                         }
 
-                        // Selected day segmented events
                         Repeater {
                             model: eventsCol.selectedEvents
                             onItemRemoved: (index, item) => { if (root.hoveredEvent === item) root.hoveredEvent = null; }
@@ -528,7 +1062,6 @@ Flickable {
                             }
                         }
 
-                        // Next day section
                         Text {
                             Layout.fillWidth: true
                             Layout.topMargin: 10
@@ -582,7 +1115,6 @@ Flickable {
             }
         }
 
-        // ============ BOTTOM: FULL-WIDTH SEGMENTED WORLD CLOCKS STRIP ============
         GridLayout {
             id: clocksBar
             Layout.fillWidth: true
@@ -637,235 +1169,6 @@ Flickable {
                             font.pixelSize: 21
                             font.weight: Font.Bold
                             color: root.theme.primary
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ============ 12-MONTH YEAR BENTO COMPONENT ============
-    Component {
-        id: yearComponent
-
-        ColumnLayout {
-            id: yearRoot
-            readonly property int year: root.agenda.rangeStart.getFullYear()
-            readonly property int todayYear: root.shell.clock.date.getFullYear()
-            readonly property int todayMonth: root.shell.clock.date.getMonth()
-            readonly property real rowBudget: Math.min(320, Math.max(150, Math.floor((root.mainHeightBudget - 52 - 24) / 3)))
-            spacing: 12
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                NavIcon {
-                    iconName: "chevron-left"
-                    hintText: "Previous year"
-                    onClicked: root.stepYear(-1)
-                }
-
-                Text {
-                    text: String(yearRoot.year)
-                    font.family: root.theme.fontFamily
-                    font.features: root.theme.textFont.features
-                    font.pixelSize: 30
-                    font.weight: Font.Bold
-                    color: root.theme.primary
-                }
-
-                NavIcon {
-                    iconName: "chevron-right"
-                    hintText: "Next year"
-                    onClicked: root.stepYear(1)
-                }
-
-                Item { Layout.fillWidth: true }
-
-                NavPill {
-                    label: "Today"
-                    onClicked: root.goToday()
-                }
-
-                NavPill {
-                    label: "Month"
-                    accent: true
-                    onClicked: root.toggleYearMode()
-                }
-            }
-
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 4
-                columnSpacing: 10
-                rowSpacing: 10
-
-                Repeater {
-                    model: 12
-                    Rectangle {
-                        id: miniCard
-                        required property int index
-                        readonly property date first: new Date(yearRoot.year, index, 1)
-                        readonly property bool isCurrentMonth: yearRoot.year === yearRoot.todayYear && index === yearRoot.todayMonth
-                        readonly property bool isPastMonth: yearRoot.year < yearRoot.todayYear || (yearRoot.year === yearRoot.todayYear && index < yearRoot.todayMonth)
-                        readonly property int cellH: Math.max(18, Math.min(36, Math.floor((yearRoot.rowBudget - 96) / 6)))
-                        readonly property int cellFont: Math.max(13, Math.min(19, Math.round(cellH * 0.52)))
-                        readonly property int dotSize: Math.max(3, Math.min(5, Math.floor(cellH / 8)))
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        Layout.minimumWidth: 0
-                        implicitHeight: miniCol.implicitHeight + 20
-                        radius: 22
-                        color: isCurrentMonth ? root.theme.primaryContainer : root.theme.surfaceContainerHigh
-                        opacity: isPastMonth ? 0.72 : 1
-
-                        ColumnLayout {
-                            id: miniCol
-                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                            spacing: 4
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: 28
-                                radius: 10
-                                color: miniTitleMouse.containsMouse ? Qt.alpha(root.theme.overviewInk, 0.1) : "transparent"
-
-                                RowLayout {
-                                    anchors { fill: parent; leftMargin: 4; rightMargin: 4 }
-                                    Text {
-                                        text: Qt.formatDateTime(miniCard.first, "MMMM")
-                                        font.family: root.theme.fontFamily
-                                        font.pixelSize: Math.max(17, Math.min(21, miniCard.cellFont + 2))
-                                        font.weight: Font.Bold
-                                        color: miniCard.isCurrentMonth ? root.theme.primary : root.theme.overviewInk
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    Text {
-                                        visible: miniTitleMouse.containsMouse
-                                        text: "↗"
-                                        font.family: root.theme.fontFamily
-                                        font.pixelSize: 16
-                                        color: root.theme.primary
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: miniTitleMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.openMonth(yearRoot.year, miniCard.index)
-                                }
-                            }
-
-                            GridLayout {
-                                Layout.fillWidth: true
-                                columns: 7
-                                columnSpacing: 2
-                                rowSpacing: 2
-                                uniformCellWidths: true
-
-                                Repeater {
-                                    model: ["M", "T", "W", "T", "F", "S", "S"]
-                                    Text {
-                                        required property int index
-                                        required property string modelData
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.max(14, Math.round(miniCard.cellH * 0.65))
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        text: modelData
-                                        font.family: root.theme.fontFamily
-                                        font.pixelSize: Math.max(11, miniCard.cellFont - 1)
-                                        font.weight: Font.DemiBold
-                                        color: index >= 5 ? root.theme.tertiary : Qt.alpha(root.theme.overviewSecondary, 0.72)
-                                    }
-                                }
-
-                                Repeater {
-                                    model: root.monthDays(miniCard.first, true)
-                                    Item {
-                                        id: yDay
-                                        required property date modelData
-                                        readonly property string key: root.agenda.dayKey(modelData)
-                                        readonly property bool inMonth: modelData.getMonth() === miniCard.index
-                                        readonly property bool isToday: inMonth && key === root.todayKey
-                                        readonly property bool isSelected: inMonth && key === root.selectedKey
-                                        readonly property bool isSpan: inMonth && root.isDayHighlighted(modelData)
-                                        readonly property int eventCount: inMonth ? root.agenda.eventsOn(key).length : 0
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: miniCard.cellH
-                                        opacity: inMonth ? 1 : 0
-                                        enabled: inMonth
-
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: Math.min(parent.width, miniCard.cellH)
-                                            height: width
-                                            radius: yDay.isSelected || yDay.isSpan ? Math.round(width * 0.3) : width / 2
-                                            color: yDay.isSelected ? root.theme.primary
-                                                : yDay.isSpan ? root.theme.secondaryRole
-                                                : yDayMouse.containsMouse ? Qt.alpha(root.theme.overviewInk, 0.14)
-                                                : "transparent"
-                                            border.width: yDay.isToday && !yDay.isSelected ? 1.5 : 0
-                                            border.color: root.theme.primary
-                                        }
-
-                                        Column {
-                                            anchors.centerIn: parent
-                                            spacing: 1
-
-                                            Text {
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                text: yDay.modelData.getDate()
-                                                font.family: root.theme.fontFamily
-                                                font.features: root.theme.textFont.features
-                                                font.pixelSize: miniCard.cellFont
-                                                font.weight: yDay.isSelected || yDay.isToday || yDay.eventCount > 0 ? Font.Bold : Font.Normal
-                                                color: yDay.isSelected ? root.theme.primaryInk
-                                                    : yDay.isSpan ? root.theme.secondaryInk
-                                                    : yDay.isToday ? root.theme.primary
-                                                    : miniCard.isCurrentMonth ? root.theme.primaryContainerInk
-                                                    : root.theme.overviewInk
-                                            }
-
-                                            Row {
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                height: miniCard.dotSize
-                                                spacing: 2
-                                                Repeater {
-                                                    model: yDay.eventCount < 4 ? yDay.eventCount : 0
-                                                    Rectangle {
-                                                        required property int index
-                                                        width: miniCard.dotSize
-                                                        height: miniCard.dotSize
-                                                        radius: width / 2
-                                                        color: yDay.isSelected ? root.theme.primaryInk
-                                                            : yDay.isSpan ? root.theme.secondaryInk
-                                                            : index % 2 === 0 ? root.theme.tertiary : root.theme.secondaryRole
-                                                    }
-                                                }
-                                                Rectangle {
-                                                    visible: yDay.eventCount >= 4
-                                                    width: miniCard.dotSize * 3
-                                                    height: miniCard.dotSize
-                                                    radius: height / 2
-                                                    color: yDay.isSelected ? root.theme.primaryInk : root.theme.tertiary
-                                                }
-                                            }
-                                        }
-
-                                        MouseArea {
-                                            id: yDayMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.selectDay(yDay.modelData)
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -959,47 +1262,15 @@ Flickable {
         }
     }
 
-    component NavPill: Rectangle {
-        id: navPill
-        property string label: ""
-        property bool accent: false
-        signal clicked()
-        implicitWidth: pillLbl.implicitWidth + 28
-        implicitHeight: 42
-        radius: navMouse.containsMouse ? 14 : 21
-        color: accent
-            ? (navMouse.containsMouse ? root.theme.primary : root.theme.primaryContainer)
-            : (navMouse.containsMouse ? root.theme.primaryContainer : root.theme.surfaceContainerHighest)
-        Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
-        Behavior on color { ColorAnimation { duration: 130 } }
-        Text {
-            id: pillLbl
-            anchors.centerIn: parent
-            text: navPill.label
-            font.family: root.theme.fontFamily
-            font.pixelSize: 19
-            font.weight: Font.DemiBold
-            color: navPill.accent && navMouse.containsMouse ? root.theme.primaryInk
-                : navPill.accent || navMouse.containsMouse ? root.theme.primaryContainerInk
-                : root.theme.overviewInk
-        }
-        MouseArea {
-            id: navMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: navPill.clicked()
-        }
-    }
-
     component NavIcon: Rectangle {
         id: navIcon
         property string iconName: ""
         property string hintText: ""
+        property int size: 42
         signal clicked()
-        implicitWidth: 42
-        implicitHeight: 42
-        radius: iconMouse.containsMouse ? 14 : 21
+        implicitWidth: size
+        implicitHeight: size
+        radius: iconMouse.containsMouse ? Math.round(size * 0.33) : size / 2
         color: iconMouse.containsMouse ? root.theme.primaryContainer : root.theme.surfaceContainerHighest
         Accessible.role: Accessible.Button
         Accessible.name: hintText
@@ -1007,7 +1278,8 @@ Flickable {
         Behavior on color { ColorAnimation { duration: 130 } }
         ShellIcon {
             anchors.centerIn: parent
-            width: 22; height: 22
+            width: Math.round(navIcon.size * 0.52)
+            height: width
             name: navIcon.iconName
             tint: iconMouse.containsMouse ? root.theme.primaryContainerInk : root.theme.overviewInk
         }
